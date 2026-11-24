@@ -2,13 +2,14 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> A self-contained, single-file frontend design and engineering guardrail skill (`v2.0.0`) for AI coding agents. Scales upfront repository reconnaissance to task size, adapts layout density across **B2B admin ledgers, `100dvh` SaaS workbenches, and brand/consumer surfaces**, eliminates unmistakable **"AI-slop" aesthetics**, and enforces **5-state async completeness**, **CJK IME-safe forms**, clean **React / Vue / Svelte state boundaries**, and a modern **native HTML/CSS baseline**—with zero external files or network overhead.
+> A self-contained, single-file frontend design and engineering guardrail skill (`v2.1.0`) for AI coding agents. Scales upfront repository reconnaissance to task size, adapts layout density across **B2B admin ledgers, `100dvh` SaaS workbenches, and brand/consumer surfaces**, eliminates unmistakable **"AI-slop" aesthetics**, and enforces **5-state async completeness**, **CJK IME-safe forms**, clean **React / Vue / Svelte state boundaries**, and a modern **native HTML/CSS baseline**—with zero external files or network overhead.
 
 ## Trigger & Scope Boundary
 
 - **Automatic**: Applies when creating, redesigning, or refactoring multi-element web UI pages, layouts, tables, forms, modals, or design tokens.
 - **Explicit**: `/frontend-craft`, `"frontend craft"`, `"ui spec"`, `"前端规范"`, `"UI 规范"`, `"去 AI 味"`.
-- **Strict Non-Goals**: Does **not** trigger on read-only code reviews (`/agent-review`), branch porting (`/code-sync`), pure non-UI TypeScript/state utilities, backend/CLI/infra code, or 1-line localized CSS/copy tweaks (which match surrounding tokens in-file without whole-file rewrites).
+- **Strict Non-Goals**: Does **not** trigger on read-only code reviews (`/agent-review`), branch porting (`/code-sync`), pure non-UI TypeScript/state utilities, or backend/CLI/infra code. Localized CSS/copy tweaks get a light mode: match surrounding tokens in-file, no repo scan, no rewrites of untouched code.
+- **Repo conventions win**: Explicit user instructions > repository rules and established conventions > this skill; its bans are defaults for new or rebuilt code, not a license to "fix" deliberate repo choices.
 
 ## How It Works
 

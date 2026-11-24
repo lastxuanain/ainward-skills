@@ -14,7 +14,7 @@
 
 在提交代码、发起 PR 前或完成复杂改动后输入：
 
-- `/agent-review` 或自然语言：`审查一下`、`独立审查`、`代码审查`、`agent review`、`code review`、`independent review`、`review my changes`
+- `/agent-review` 或自然语言：`审查一下`、`独立审查`、`独立代码审查`、`agent review`、`independent review`、`review my changes`
 - 指定范围或关注点：`/agent-review src/order/ 重点看状态流转与权限边界`、`/agent-review HEAD~1`
 
 ## 工作方式

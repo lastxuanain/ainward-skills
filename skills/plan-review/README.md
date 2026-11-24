@@ -34,7 +34,7 @@ flowchart LR
   2. **Complete File & Contract Inventory**: Every touched file tagged `[新增]`/`[修改]`/`[删除]` with clickable `[file.ts](file:///...#L...)` links and signature/type/schema/state contract changes (**bans `"etc. / update callers as needed / path/*"`**);
   3. **Ordered Execution Steps `1..N`**: Dependency-ordered steps with concrete logic changes and AI-owned error, edge-case, compatibility, and concurrency safeguards (**zero execution-time guesswork**);
   4. **Executable Verification Plan**: Exact copy-pasteable commands grounded in repo scripts + pass criteria, or explicit CLI/manual steps when no test harness exists (**bans vague `"run relevant tests"`**).
-- **Hard Pre-Code Stop**: Never edits code in the turn that first emits the complete plan, never drops unsolicited `PLAN*.md` files to disk, and stops with 1 plain-text line (`zero` sign-off popups).
+- **Hard Pre-Code Stop**: Never edits code in the turn that first emits the complete plan, never drops unsolicited `PLAN*.md` files to disk, and stops with 1 plain-text line (`zero` sign-off popups). The only exception is an explicit "skip confirmation" waiver with zero blocking forks and no irreversible step; inside a host plan mode (e.g. Claude Code), the host's own plan approval counts as confirmation.
 
 ## Installation
 

@@ -20,8 +20,8 @@ flowchart LR
 ```
 
 - **严守仓库边界与硬保护底线**：仅覆盖当前仓库与 `git worktree list` 关联检出；无条件保护当前活跃/锁定 worktree、`main`/`master`/`develop`/`release/*`、远端 `origin` 分支、所有 Git 已跟踪文件、`.env*`、主工作区构建依赖缓存及 `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` 等持久化规则配置。
-- **P0 确定性安全分流（拒绝误删风险）**：`🟢` 严格限定为 100% 零歧义项（失效/已合入且静置 `>10 分钟` 的 worktree、`git branch --merged` / `git cherry` 全等效分支、完全重复 Stash、`*.orig`/`*.tmp` 等纯残留）；凡需语义判断的 Squash/移植分支与窄匹配 AI 推演稿（`PLAN*`、`ANALYSIS*`、`docs/plans/` 等，不碰 `SPEC*`/`DESIGN*`/`TODO*`）一律留在 `🟡` 由 AI 替读给出 1 句结论与删留建议。
-- **依赖序可逆执行**：严格按 `Worktree → 本地分支 → Stash（倒序防偏移）→ 临时推演文件` 执行；未跟踪 `.md` 推演稿优先移入系统回收站，删除分支与 Stash 均在回执附上 `git branch` / `git stash apply` 恢复 SHA（绝不自动执行 `git gc --prune=now`）。
+- **P0 确定性安全分流（拒绝误删风险）**：`🟢` 严格限定为 100% 零歧义项（失效/已合入、无非缓存类忽略文件且按 reflog/提交时间/index 修改时间静置 `>10 分钟` 的 worktree、`git branch --merged` / `git cherry` 全等效分支、完全重复 Stash、`*.orig`/`*.tmp` 等纯残留）；凡需语义判断的 Squash/移植分支与窄匹配 AI 推演稿（`PLAN*`、`ANALYSIS*`、`docs/plans/` 等，不碰 `SPEC*`/`DESIGN*`/`TODO*`）一律留在 `🟡` 由 AI 替读给出 1 句结论与删留建议；尚未提交过（指向 base 或只有创建记录）的分支多半属于并行任务，同样归入 `🟡`。
+- **依赖序可逆执行**：严格按 `Worktree → 本地分支 → Stash（倒序防偏移）→ 临时推演文件` 执行；删除 worktree 前先把脏改动备份为 stash、把 `.env` 等被忽略的本地配置移入回收站（否则 `git worktree remove` 会静默删除），未跟踪 `.md` 推演稿优先移入系统回收站，删除的分支、Stash 与 worktree 备份均在回执附上 `git branch` / `git stash apply` 恢复 SHA（绝不自动执行 `git gc --prune=now`）。
 
 ## 安装
 

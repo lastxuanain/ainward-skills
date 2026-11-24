@@ -14,7 +14,7 @@ English | [简体中文](README.zh-CN.md)
 
 Run before committing, opening a PR, or shipping non-trivial changes:
 
-- `/agent-review` or natural language: `"agent review"`, `"code review"`, `"independent review"`, `"review my changes"`, `"审查一下"`, `"独立审查"`, `"代码审查"`
+- `/agent-review` or natural language: `"agent review"`, `"independent review"`, `"review my changes"`, `"审查一下"`, `"独立审查"`, `"独立代码审查"`
 - Scoped review: `/agent-review src/order/ focus on authz and state guards`, `/agent-review HEAD~1`
 
 ## How It Works
