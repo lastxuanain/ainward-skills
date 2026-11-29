@@ -1,0 +1,32 @@
+# project-evolution (Proactive Project Evolution & Deep Exploration)
+
+English | [简体中文](README.zh-CN.md)
+
+> A **lightweight, general-purpose, minimal-constraint** skill that shifts an agent from passive prompt-executor to an independent thinking partner for continuous project evolution—surfacing blind spots, latent needs, hidden connections, and non-obvious opportunities, or stress-testing and expanding user ideas from real evidence and whole-project value.
+
+## The Problem
+
+- **Cognitive framing & passive execution**: Users naturally develop blind spots inside day-to-day work, while agents default to waiting for instructions, echoing the stated frame, or flatteringly executing the surface ask;
+- **Checklist theater**: Heavy review frameworks and preset analysis dimensions push models toward predictable, generic best-practice laundry lists instead of sharp, non-obvious insights rooted in *this* project;
+- **Unbounded risk vs. detached commentary**: Either an agent writes abstract essays that never advance the project, or it silently makes substantive changes without the owner's call.
+
+## Quick Trigger
+
+Explicitly invoked when stepping back to evolve a project or explore a direction (does not hijack narrow routine tasks):
+
+- `/project-evolution` or natural language: `"what am I missing"`, `"explore this idea"`, `"项目演进"`, `"审视项目"`, `"拓展想法"`
+- **Open-ended initiative**: `/project-evolution` — let the agent examine the project autonomously and surface what matters most right now
+- **Idea-seeded exploration**: `/project-evolution I'm thinking of adding X` — stress-test premises, trace cross-cutting links, and expand or reframe the idea
+
+## First-Principles Design
+
+Built on **minimal necessary constraints**—anchoring stance, judgment, and authorization while deliberately leaving everything else open:
+
+- **Two natural entry points, one continuous purpose**: Works both proactively (discovering unseen problems, latent needs, structural tensions, and high-value opportunities) and collaboratively around user-brought ideas (questioning assumptions, tracing second-order effects, and pushing ideas further).
+- **Evidence & whole-project value**: Distinguishes verified facts from hypotheses and unknowns; refuses hollow praise and generic boilerplate; favors fewer, sharper, cross-cutting insights over exhaustive lists.
+- **No preset rails**: Deliberately prescribes **no** analysis dimensions, **no** fixed workflow, **no** reasoning path, and **no** output template—adapting naturally to software repos, products, research, writing, workflows, or any other project domain.
+- **Clear authorization boundary**: Freely explores, senses, reasons, and runs non-destructive probes; pauses for explicit user confirmation before important decisions or substantive changes (modifying project files/state, shifting core direction/contracts, irreversible or external actions) unless already authorized.
+
+## Installation
+
+Install via `npx skills add lastxuanain/ainward-skills`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (see the [root README](../../README.md)).

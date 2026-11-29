@@ -6,19 +6,22 @@
 
 ```mermaid
 flowchart LR
-    P["1. plan-review — 编码前对焦与完整计划"] --> C(["编写代码 (可选 frontend-craft)"])
+    E["0. project-evolution — 主动演进与深度探索"] -.-> P["1. plan-review — 编码前对焦与完整计划"]
+    P --> C(["编写代码 (可选 frontend-craft)"])
     C --> W["2a. work-report — 一屏改动交底"]
     C --> A["2b. agent-review — 独立子 Agent 审查"]
     W & A --> S["3. code-sync — 跨分支语义移植"]
     S --> R["4. repo-clean — 仓库与残余清理"]
+    R -.-> E
 ```
 
 ---
 
-## 核心研发闭环工作流（5 个按需显式触发）
+## 核心研发闭环工作流（6 个按需显式触发）
 
 | Skill | 一句话定位 | 触发方式 | 文档 |
 |-------|------------|----------|------|
+| **[project-evolution](skills/project-evolution/README.zh-CN.md)** | 轻量、通用、最小必要约束的项目主动演进伙伴（不限领域）：不预设分析维度、固定流程或输出模板，基于实际证据与项目整体价值主动发现盲区、潜在需求、跨维度关联与机会，或深度质疑与拓展用户想法，仅在重要决策或实质性变更前停下确认授权。 | `/project-evolution`、`"项目演进"`、`"审视项目"`、`"拓展想法"`、`"what am I missing"`、`"explore this idea"` | [详情 →](skills/project-evolution/README.zh-CN.md) |
 | **[plan-review](skills/plan-review/README.zh-CN.md)** | 动笔前先读源码，用 2–3 句大白话还原真实痛点与目标（破除 XY 问题、带代码定位纠偏），仅对真分歧提问，交付自包含完整执行计划（全量文件与契约清单、有序步骤 `1..N`、可执行验收方案）。 | `/plan-review`、`"方案评审"`、`"需求纠偏"`、`"对齐需求"`、`"复述需求"`、`"in-your-own-words"` | [详情 →](skills/plan-review/README.zh-CN.md) |
 | **[work-report](skills/work-report/README.zh-CN.md)** | 改完代码后一屏按功能模块讲清改了什么（附可点击文件行号链接），主动用 `⚠️` 坦白临时变通与隐式假设，如实汇报验证结果。 | `/work-report`、`"向我汇报"`、`"工作汇报"`、`"汇报一下这次改动"` | [详情 →](skills/work-report/README.zh-CN.md) |
 | **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错，`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |

@@ -6,19 +6,22 @@ Low-cognitive-load, codebase-grounded, sharply scoped [Agent Skills](https://age
 
 ```mermaid
 flowchart LR
-    P["1. plan-review — Pre-Code Alignment & Plan"] --> C(["Write Code (opt. frontend-craft)"])
+    E["0. project-evolution — Proactive Evolution & Exploration"] -.-> P["1. plan-review — Pre-Code Alignment & Plan"]
+    P --> C(["Write Code (opt. frontend-craft)"])
     C --> W["2a. work-report — 1-Screen Handoff"]
     C --> A["2b. agent-review — Isolated Subagent Audit"]
     W & A --> S["3. code-sync — Semantic Branch Port"]
     S --> R["4. repo-clean — Workspace Hygiene"]
+    R -.-> E
 ```
 
 ---
 
-## Core Lifecycle Workflows (5 Explicit On-Demand Skills)
+## Core Lifecycle Workflows (6 Explicit On-Demand Skills)
 
 | Skill | One-Sentence Role | Triggers | Docs |
 |-------|-------------------|----------|------|
+| **[project-evolution](skills/project-evolution/README.md)** | Open-ended, minimal-constraint partner for continuous project evolution (any domain)—proactively surfaces unseen problems, latent needs, cross-cutting links, and high-value opportunities, or challenges and expands user ideas from real evidence and whole-project value, pausing only at important decisions or substantive changes. | `/project-evolution`, `"what am I missing"`, `"explore this idea"`, `"项目演进"`, `"审视项目"`, `"拓展想法"` | [Docs →](skills/project-evolution/README.md) |
 | **[plan-review](skills/plan-review/README.md)** | Reads the real codebase first, restates the root problem and goal in 2–3 plain sentences (exposing XY mismatches with code links), asks only true blocking forks, and delivers a self-contained complete execution plan (file/contract inventory, ordered steps `1..N`, runnable verification). | `/plan-review`, `"plan review"`, `"align requirements"`, `"in-your-own-words"`, `"方案评审"`, `"需求纠偏"` | [Docs →](skills/plan-review/README.md) |
 | **[work-report](skills/work-report/README.md)** | Delivers a single-screen functional walkthrough of completed changes with clickable file-line links, candid `⚠️` shortcuts/assumptions, and real verification status. | `/work-report`, `"work report"`, `"walk me through the changes"`, `"brief me on the changes"`, `"向我汇报"` | [Docs →](skills/work-report/README.md) |
 | **[agent-review](skills/agent-review/README.md)** | Dispatches an unbiased read-only subagent across upstream callers, downstream side effects, and shared peers (`"fix A, break B"`), finishing in 3 lines on `Pass` or offering a 1-click `P0/P1` fix loop. | `/agent-review`, `"agent review"`, `"independent review"`, `"review my changes"`, `"审查一下"`, `"独立审查"` | [Docs →](skills/agent-review/README.md) |
