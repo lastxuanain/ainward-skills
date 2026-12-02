@@ -1,0 +1,2232 @@
+#!/usr/bin/env python3
+"""Deterministic scanner and safe cleaner for the repo-clean Agent Skill.
+
+Zero third-party dependencies (Python 3.8+ standard library only).
+Supports macOS and Linux.
+
+Subcommands:
+  scan   Read-only offline scan of worktrees, local branches, stashes, and
+         ephemeral temp/AI-scratch files. Writes a snapshot JSON to OS temp
+         storage (never inside the target repo) and emits the JSON to stdout.
+  clean  Executes deletions for confirmed candidate IDs from a scan snapshot
+         with live TOCTOU fingerprint checks, hard protection-floor re-checks,
+         dependency-safe ordering, OS Trash / out-of-repo fallback backup, and
+         a copy-pasteable recovery receipt.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime
+import fnmatch
+import hashlib
+import json
+import os
+import pathlib
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+
+SCHEMA_VERSION = 1
+DEFAULT_IDLE_SECONDS = 600
+DEFAULT_MAX_SCRATCH_PREVIEWS = 10
+DEFAULT_MAX_PREVIEW_LINES = 50
+DEFAULT_MAX_PREVIEW_BYTES = 4096
+LARGE_GIT_DIR_BYTES = 500 * 1024 * 1024
+MAX_IGNORED_DIR_WALK_FILES = 500
+
+PROTECTED_BRANCH_EXACT = {"main", "master", "develop", "dev"}
+PROTECTED_BRANCH_GLOBS = ("release/*",)
+
+REGENERABLE_CACHE_DIRS = {
+    "node_modules",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    ".nuxt",
+    "__pycache__",
+    ".cache",
+    "coverage",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".parcel-cache",
+    ".svelte-kit",
+    ".vite",
+    ".tox",
+    ".nox",
+    ".eggs",
+    ".gradle",
+    "DerivedData",
+    "Pods",
+}
+
+REGENERABLE_NOISE_FILES = {
+    ".DS_Store",
+    "Thumbs.db",
+}
+
+REGENERABLE_NOISE_SUFFIXES = (
+    ".tsbuildinfo",
+    ".pyc",
+    ".pyo",
+)
+
+PERSISTENT_AI_CONFIG_EXACT = {
+    "CLAUDE.md",
+    "AGENTS.md",
+    "GEMINI.md",
+    ".cursorrules",
+    ".windsurfrules",
+}
+
+PERSISTENT_AI_CONFIG_PREFIXES = (
+    ".cursor/rules/",
+    ".claude/skills/",
+    ".agents/",
+)
+
+GENERAL_DOC_EXCLUDED_PREFIXES = (
+    "SPEC",
+    "DESIGN",
+    "TODO",
+    "NOTES",
+)
+
+TEMP_GREEN_SUFFIXES = (".orig", ".rej", ".tmp", ".bak")
+SWAP_YELLOW_SUFFIXES = (".swp",)
+
+AI_SCRATCH_DIRS = (
+    ".claude/plans",
+    ".cursor/plans",
+    ".claude/worktrees",
+    ".worktrees",
+    "docs/plans",
+)
+
+AI_SCRATCH_NAME_PREFIXES = (
+    "PLAN",
+    "ANALYSIS",
+    "WALKTHROUGH",
+    "REVIEW",
+)
+
+AI_SCRATCH_NAME_SUBSTRINGS = (
+    "推演",
+    "排查",
+)
+
+
+class RepoCleanError(RuntimeError):
+    """Controlled user-facing error."""
+
+
+def run_git(
+    repo: str,
+    args: Sequence[str],
+    *,
+    check: bool = False,
+    binary: bool = False,
+    no_optional_locks: bool = True,
+) -> subprocess.CompletedProcess:
+    cmd = ["git"]
+    if no_optional_locks:
+        cmd.append("--no-optional-locks")
+    cmd.extend(["-C", repo, *args])
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=not binary,
+        errors=None if binary else "replace",
+    )
+    if check and proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", "replace") if binary else proc.stderr
+        raise RepoCleanError(f"git {' '.join(args)} failed: {err.strip()}")
+    return proc
+
+
+def realpath_str(path: str) -> str:
+    return os.path.realpath(path)
+
+
+def is_subpath(child: str, parent: str) -> bool:
+    child_norm = os.path.normpath(child)
+    parent_norm = os.path.normpath(parent)
+    if child_norm == parent_norm:
+        return True
+    return child_norm.startswith(parent_norm + os.sep)
+
+
+def path_overlap(a: str, b: str) -> bool:
+    return is_subpath(a, b) or is_subpath(b, a)
+
+
+def normalize_relpath(relpath: str) -> str:
+    s = relpath.replace("\\", "/")
+    while s.startswith("./"):
+        s = s[2:]
+    return s.lstrip("/")
+
+
+def sha256_path(abs_path: str) -> str:
+    h = hashlib.sha256()
+    if os.path.islink(abs_path):
+        h.update(b"symlink:")
+        h.update(os.readlink(abs_path).encode("utf-8", "surrogateescape"))
+        return h.hexdigest()
+    with open(abs_path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def dir_size_bytes(path: str) -> int:
+    if not os.path.lexists(path):
+        return 0
+    if os.path.islink(path) or os.path.isfile(path):
+        try:
+            return os.lstat(path).st_size
+        except OSError:
+            return 0
+    total = 0
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                        elif entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total
+
+
+def max_tree_mtime(path: str) -> Optional[float]:
+    ns = max_tree_mtime_ns(path)
+    return (ns / 1_000_000_000.0) if ns is not None else None
+
+
+def max_tree_mtime_ns(path: str) -> Optional[int]:
+    try:
+        newest = os.lstat(path).st_mtime_ns
+    except OSError:
+        return None
+    if os.path.islink(path) or os.path.isfile(path):
+        return newest
+    stack = [path]
+    while stack:
+        current = stack.pop()
+        try:
+            with os.scandir(current) as it:
+                for entry in it:
+                    try:
+                        st = entry.stat(follow_symlinks=False)
+                        if st.st_mtime_ns > newest:
+                            newest = st.st_mtime_ns
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                    except OSError:
+                        return None
+        except OSError:
+            return None
+    return newest
+
+
+def compute_dirty_digest(wt_path: str, non_ignored: Sequence[Tuple[str, str]]) -> str:
+    """Hash status entries plus live file content/stat and staged diff to catch in-place TOCTOU edits."""
+    h = hashlib.sha256()
+    for code, rel in sorted(non_ignored):
+        h.update(f"{code}:{rel}\x00".encode("utf-8", "surrogateescape"))
+        abs_p = os.path.join(wt_path, rel)
+        if os.path.lexists(abs_p):
+            try:
+                st = os.lstat(abs_p)
+                h.update(f"{st.st_mtime_ns}:{st.st_size}:".encode("ascii"))
+                if os.path.islink(abs_p) or os.path.isfile(abs_p):
+                    h.update(sha256_path(abs_p).encode("ascii"))
+                elif os.path.isdir(abs_p):
+                    h.update(f"dir:{max_tree_mtime_ns(abs_p)}:{dir_size_bytes(abs_p)}".encode("ascii"))
+            except OSError:
+                h.update(b"unreadable")
+        else:
+            h.update(b"missing")
+        h.update(b"\n")
+    if non_ignored:
+        cached = run_git(wt_path, ["diff", "--cached", "--raw", "-z"], binary=True)
+        if cached.returncode == 0:
+            h.update(b"__CACHED__\x00")
+            h.update(cached.stdout)
+    return h.hexdigest()
+
+
+def parse_worktrees(repo: str) -> List[Dict[str, Any]]:
+    proc = run_git(repo, ["worktree", "list", "--porcelain"], check=True)
+    worktrees: List[Dict[str, Any]] = []
+    cur: Dict[str, Any] = {}
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            if cur:
+                worktrees.append(cur)
+                cur = {}
+            continue
+        if line.startswith("worktree "):
+            raw_path = line[len("worktree ") :]
+            exists = os.path.exists(raw_path)
+            cur = {
+                "raw_path": raw_path,
+                "path": realpath_str(raw_path) if exists else os.path.normpath(raw_path),
+                "exists": exists,
+                "head": None,
+                "branch": None,
+                "detached": False,
+                "bare": False,
+                "locked": False,
+                "locked_reason": None,
+                "prunable": False,
+                "prunable_reason": None,
+            }
+        elif line.startswith("HEAD "):
+            cur["head"] = line[len("HEAD ") :].strip()
+        elif line.startswith("branch "):
+            ref = line[len("branch ") :].strip()
+            if ref.startswith("refs/heads/"):
+                cur["branch"] = ref[len("refs/heads/") :]
+            else:
+                cur["branch"] = ref
+        elif line == "detached":
+            cur["detached"] = True
+        elif line == "bare":
+            cur["bare"] = True
+        elif line == "locked" or line.startswith("locked "):
+            cur["locked"] = True
+            cur["locked_reason"] = line[len("locked") :].strip() or None
+        elif line == "prunable" or line.startswith("prunable "):
+            cur["prunable"] = True
+            cur["prunable_reason"] = line[len("prunable") :].strip() or None
+    if cur:
+        worktrees.append(cur)
+    return worktrees
+
+
+def discover_repo_context(repo_arg: str) -> Dict[str, Any]:
+    if not os.path.exists(repo_arg):
+        raise RepoCleanError(f"Repository path does not exist: {repo_arg}")
+    top_proc = run_git(repo_arg, ["rev-parse", "--show-toplevel"])
+    if top_proc.returncode != 0:
+        raise RepoCleanError(f"Not inside a Git working tree: {repo_arg}")
+    active_worktree = realpath_str(top_proc.stdout.strip())
+
+    common_raw = run_git(active_worktree, ["rev-parse", "--git-common-dir"], check=True).stdout.strip()
+    git_common_dir = realpath_str(
+        common_raw if os.path.isabs(common_raw) else os.path.join(active_worktree, common_raw)
+    )
+    git_dir_raw = run_git(active_worktree, ["rev-parse", "--git-dir"], check=True).stdout.strip()
+    git_dir = realpath_str(
+        git_dir_raw if os.path.isabs(git_dir_raw) else os.path.join(active_worktree, git_dir_raw)
+    )
+
+    cur_branch_proc = run_git(active_worktree, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    current_branch = cur_branch_proc.stdout.strip() if cur_branch_proc.returncode == 0 else None
+
+    head_proc = run_git(active_worktree, ["rev-parse", "--verify", "--quiet", "HEAD"])
+    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else None
+
+    remotes_proc = run_git(active_worktree, ["remote"])
+    remotes = [r.strip() for r in remotes_proc.stdout.splitlines() if r.strip()]
+
+    worktrees = parse_worktrees(active_worktree)
+    primary_worktree = active_worktree
+    for wt in worktrees:
+        if not wt["bare"] and wt["exists"]:
+            primary_worktree = wt["path"]
+            break
+
+    base_branch, base_ref, base_sha = resolve_base_branch(active_worktree, current_branch, head_sha)
+
+    reference_worktrees: List[str] = []
+    for p in (primary_worktree, active_worktree):
+        if p and os.path.isdir(p) and p not in reference_worktrees:
+            reference_worktrees.append(p)
+
+    git_dir_size = dir_size_bytes(git_common_dir)
+
+    return {
+        "active_worktree": active_worktree,
+        "primary_worktree": primary_worktree,
+        "reference_worktrees": reference_worktrees,
+        "git_common_dir": git_common_dir,
+        "git_dir": git_dir,
+        "git_dir_size_bytes": git_dir_size,
+        "git_dir_large_tip": git_dir_size > LARGE_GIT_DIR_BYTES,
+        "current_branch": current_branch,
+        "head_sha": head_sha,
+        "base_branch": base_branch,
+        "base_ref": base_ref,
+        "base_sha": base_sha,
+        "remotes": remotes,
+        "worktrees": worktrees,
+    }
+
+
+def resolve_base_branch(
+    repo: str, current_branch: Optional[str], head_sha: Optional[str]
+) -> Tuple[Optional[str], Optional[str], Optional[str]]:
+    sym = run_git(repo, ["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])
+    if sym.returncode == 0:
+        ref = sym.stdout.strip()
+        if ref.startswith("refs/remotes/origin/"):
+            short = ref[len("refs/remotes/origin/") :]
+            local_check = run_git(repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{short}"])
+            if local_check.returncode == 0:
+                return short, f"refs/heads/{short}", local_check.stdout.strip()
+            remote_check = run_git(repo, ["rev-parse", "--verify", "--quiet", ref])
+            if remote_check.returncode == 0:
+                return short, ref, remote_check.stdout.strip()
+
+    for candidate in ("main", "master", "develop"):
+        proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{candidate}"])
+        if proc.returncode == 0:
+            return candidate, f"refs/heads/{candidate}", proc.stdout.strip()
+
+    if current_branch and head_sha:
+        return current_branch, f"refs/heads/{current_branch}", head_sha
+    return None, "HEAD" if head_sha else None, head_sha
+
+
+def is_protected_branch_name(
+    branch: str,
+    base_branch: Optional[str],
+    protected_checked_out_branches: Set[str],
+) -> bool:
+    if not branch:
+        return True
+    if branch in PROTECTED_BRANCH_EXACT:
+        return True
+    if base_branch and branch == base_branch:
+        return True
+    if branch in protected_checked_out_branches:
+        return True
+    for pat in PROTECTED_BRANCH_GLOBS:
+        if fnmatch.fnmatch(branch, pat):
+            return True
+    return False
+
+
+def is_regenerable_cache_path(relpath: str) -> bool:
+    norm = normalize_relpath(relpath).rstrip("/")
+    if not norm:
+        return False
+    parts = norm.split("/")
+    for part in parts:
+        if part in REGENERABLE_CACHE_DIRS:
+            return True
+    base = parts[-1]
+    if base in REGENERABLE_NOISE_FILES:
+        return True
+    for suffix in REGENERABLE_NOISE_SUFFIXES:
+        if base.endswith(suffix):
+            return True
+    return False
+
+
+def is_protected_persistent_path(relpath: str) -> bool:
+    norm = normalize_relpath(relpath).rstrip("/")
+    if not norm:
+        return True
+    parts = norm.split("/")
+    base = parts[-1]
+    if base == ".env" or base.startswith(".env."):
+        return True
+    if norm in PERSISTENT_AI_CONFIG_EXACT or base in PERSISTENT_AI_CONFIG_EXACT:
+        return True
+    for prefix in PERSISTENT_AI_CONFIG_PREFIXES:
+        if norm.startswith(prefix) or (norm + "/") == prefix:
+            return True
+    if fnmatch.fnmatch(norm, ".claude/settings*.json"):
+        return True
+    if is_regenerable_cache_path(norm):
+        return True
+    return False
+
+
+def is_general_excluded_doc(relpath: str) -> bool:
+    base = normalize_relpath(relpath).rstrip("/").split("/")[-1]
+    upper = base.upper()
+    for prefix in GENERAL_DOC_EXCLUDED_PREFIXES:
+        if upper.startswith(prefix):
+            return True
+    return False
+
+
+def parse_status_porcelain_z(raw: bytes) -> Tuple[List[Tuple[str, str]], List[str]]:
+    """Parse `git status --porcelain=v1 -z` into (non_ignored_entries, ignored_paths)."""
+    entries: List[Tuple[str, str]] = []
+    ignored: List[str] = []
+    tokens = raw.split(b"\x00")
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        i += 1
+        if not tok:
+            continue
+        if len(tok) < 3:
+            continue
+        code = tok[:2].decode("ascii", "replace")
+        path = tok[3:].decode("utf-8", "surrogateescape")
+        if code[0] in ("R", "C") or code[1] in ("R", "C"):
+            # Skip orig_path token following rename/copy entry.
+            if i < len(tokens):
+                i += 1
+        if code == "!!":
+            ignored.append(normalize_relpath(path))
+        else:
+            entries.append((code, normalize_relpath(path)))
+    return entries, ignored
+
+
+def inspect_worktree_ignored_files(
+    wt_path: str,
+    ignored_relpaths: Sequence[str],
+    reference_worktrees: Sequence[str],
+) -> Dict[str, Any]:
+    """Expand non-cache ignored files in a candidate worktree and hash-compare vs kept refs."""
+    identical: List[Dict[str, str]] = []
+    unique: List[Dict[str, str]] = []
+    unverifiable = False
+    unverifiable_reasons: List[str] = []
+    newest_mtime: Optional[float] = None
+    seen_files: Set[str] = set()
+
+    def record_mtime(p: str) -> None:
+        nonlocal newest_mtime
+        try:
+            mt = os.lstat(p).st_mtime
+            if newest_mtime is None or mt > newest_mtime:
+                newest_mtime = mt
+        except OSError:
+            pass
+
+    def evaluate_file(rel: str, abs_p: str) -> None:
+        nonlocal unverifiable
+        rel_norm = normalize_relpath(rel)
+        if rel_norm in seen_files or is_regenerable_cache_path(rel_norm):
+            return
+        seen_files.add(rel_norm)
+        record_mtime(abs_p)
+        try:
+            if not (os.path.islink(abs_p) or os.path.isfile(abs_p)):
+                unverifiable = True
+                unverifiable_reasons.append(f"non-regular ignored path: {rel_norm}")
+                return
+            digest = sha256_path(abs_p)
+        except OSError as exc:
+            unverifiable = True
+            unverifiable_reasons.append(f"unreadable ignored file {rel_norm}: {exc}")
+            return
+
+        matched_ref: Optional[str] = None
+        any_ref_exists = False
+        for ref_wt in reference_worktrees:
+            ref_abs = os.path.join(ref_wt, rel_norm)
+            if os.path.lexists(ref_abs):
+                any_ref_exists = True
+                try:
+                    if os.path.islink(abs_p) == os.path.islink(ref_abs) and sha256_path(ref_abs) == digest:
+                        matched_ref = ref_wt
+                        break
+                except OSError:
+                    continue
+
+        if matched_ref is not None:
+            identical.append(
+                {
+                    "path": rel_norm,
+                    "sha256": digest,
+                    "matched_ref": matched_ref,
+                }
+            )
+        else:
+            unique.append(
+                {
+                    "path": rel_norm,
+                    "sha256": digest,
+                    "reason": "differs_from_main" if any_ref_exists else "unique",
+                }
+            )
+
+    walked_count = 0
+    for raw_rel in ignored_relpaths:
+        rel = normalize_relpath(raw_rel).rstrip("/")
+        if not rel or is_regenerable_cache_path(rel):
+            continue
+        abs_p = os.path.join(wt_path, rel)
+        if not os.path.lexists(abs_p):
+            continue
+        if os.path.islink(abs_p) or os.path.isfile(abs_p):
+            evaluate_file(rel, abs_p)
+        elif os.path.isdir(abs_p):
+            stack = [(rel, abs_p)]
+            while stack:
+                cur_rel, cur_abs = stack.pop()
+                try:
+                    with os.scandir(cur_abs) as it:
+                        for entry in it:
+                            child_rel = f"{cur_rel}/{entry.name}"
+                            if is_regenerable_cache_path(child_rel):
+                                continue
+                            if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                                walked_count += 1
+                                if walked_count > MAX_IGNORED_DIR_WALK_FILES:
+                                    unverifiable = True
+                                    unverifiable_reasons.append(
+                                        f"non-cache ignored dir exceeds {MAX_IGNORED_DIR_WALK_FILES} files ({rel})"
+                                    )
+                                    break
+                                evaluate_file(child_rel, entry.path)
+                            elif entry.is_dir(follow_symlinks=False):
+                                stack.append((child_rel, entry.path))
+                            else:
+                                unverifiable = True
+                                unverifiable_reasons.append(f"special file in ignored dir: {child_rel}")
+                        if unverifiable and walked_count > MAX_IGNORED_DIR_WALK_FILES:
+                            break
+                except OSError as exc:
+                    unverifiable = True
+                    unverifiable_reasons.append(f"cannot scan ignored dir {cur_rel}: {exc}")
+
+    identical.sort(key=lambda x: x["path"])
+    unique.sort(key=lambda x: x["path"])
+    return {
+        "identical_ignored": identical,
+        "unique_ignored": unique,
+        "unverifiable_ignored": unverifiable,
+        "unverifiable_reasons": unverifiable_reasons,
+        "newest_mtime": newest_mtime,
+    }
+
+
+def get_branch_reflog_info(repo: str, branch: str) -> Dict[str, Any]:
+    proc = run_git(
+        repo,
+        ["reflog", "show", "--date=unix", "-n", "2", "--format=%gd%x00%gs", f"refs/heads/{branch}"],
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return {"readable": False, "newest_ts": None, "entry_count": 0, "only_created": False}
+
+    lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+    newest_ts: Optional[int] = None
+    first_msg = ""
+    for idx, line in enumerate(lines):
+        parts = line.split("\x00", 1)
+        gd = parts[0]
+        gs = parts[1] if len(parts) > 1 else ""
+        if idx == 0:
+            first_msg = gs
+            m = re.search(r"@\{(\d+)\}", gd)
+            if m:
+                newest_ts = int(m.group(1))
+
+    only_created = len(lines) == 1 and first_msg.startswith("branch: Created from")
+    return {
+        "readable": newest_ts is not None,
+        "newest_ts": newest_ts,
+        "entry_count": len(lines),
+        "only_created": only_created,
+    }
+
+
+def evaluate_idle(
+    now: float,
+    idle_seconds: int,
+    signals: Sequence[Tuple[str, Optional[float]]],
+) -> Tuple[bool, Optional[int], List[str]]:
+    missing: List[str] = []
+    ages: List[float] = []
+    for name, ts in signals:
+        if ts is None:
+            missing.append(name)
+        else:
+            ages.append(now - ts)
+    if missing or not ages:
+        return False, None, missing
+    min_age = min(ages)
+    return min_age > idle_seconds, int(min_age), []
+
+
+def inspect_branch(
+    ctx: Dict[str, Any],
+    branch: str,
+    tip_sha: str,
+    upstream_track: str,
+    now: float,
+    idle_seconds: int,
+) -> Dict[str, Any]:
+    repo = ctx["active_worktree"]
+    base_sha = ctx["base_sha"]
+
+    commit_ct_proc = run_git(repo, ["log", "-1", "--format=%ct", f"refs/heads/{branch}"])
+    commit_ct = int(commit_ct_proc.stdout.strip()) if commit_ct_proc.returncode == 0 and commit_ct_proc.stdout.strip().isdigit() else None
+    reflog_info = get_branch_reflog_info(repo, branch)
+
+    idle, min_age, missing_signals = evaluate_idle(
+        now,
+        idle_seconds,
+        [("reflog", reflog_info["newest_ts"]), ("commit", commit_ct)],
+    )
+
+    is_untouched = (base_sha is not None and tip_sha == base_sha) or reflog_info["only_created"]
+
+    merged = False
+    cherry_equivalent = False
+    ahead_count = 0
+    behind_count = 0
+    upstream_gone = "[gone]" in upstream_track
+
+    if base_sha:
+        anc = run_git(repo, ["merge-base", "--is-ancestor", tip_sha, base_sha])
+        merged = anc.returncode == 0
+
+        lr = run_git(repo, ["rev-list", "--left-right", "--count", f"{base_sha}...{tip_sha}"])
+        if lr.returncode == 0:
+            parts = lr.stdout.strip().split()
+            if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+                behind_count = int(parts[0])
+                ahead_count = int(parts[1])
+
+        if not merged and not is_untouched and ahead_count > 0:
+            ch = run_git(repo, ["cherry", base_sha, tip_sha])
+            if ch.returncode == 0:
+                ch_lines = [ln for ln in ch.stdout.splitlines() if ln.strip()]
+                if ch_lines and all(ln.startswith("-") for ln in ch_lines):
+                    cherry_equivalent = True
+
+    green_reason: Optional[str] = None
+    if not is_untouched:
+        if merged:
+            green_reason = "merged_into_base"
+        elif upstream_gone and ahead_count == 0:
+            green_reason = "upstream_gone_0_ahead"
+        elif cherry_equivalent:
+            green_reason = "patch_equivalent_cherry"
+
+    qualifies_green = idle and (green_reason is not None)
+    reasons: List[str] = []
+    if qualifies_green and green_reason:
+        reasons.append(green_reason)
+    else:
+        if is_untouched:
+            reasons.append("untouched_branch")
+        if not idle:
+            reasons.append("hot_or_unreadable_signal")
+            for sig in missing_signals:
+                reasons.append(f"missing_signal:{sig}")
+        if not is_untouched and green_reason is None:
+            reasons.append("unmerged_commits")
+
+    preview: Dict[str, Any] = {}
+    if not qualifies_green and base_sha and ahead_count > 0:
+        log_proc = run_git(repo, ["log", "-n", "8", "--oneline", f"{base_sha}..{tip_sha}"])
+        diff_proc = run_git(repo, ["diff", "--stat", f"{base_sha}...{tip_sha}"])
+        diff_lines = diff_proc.stdout.splitlines() if diff_proc.returncode == 0 else []
+        preview = {
+            "commits_ahead": [ln for ln in log_proc.stdout.splitlines() if ln.strip()] if log_proc.returncode == 0 else [],
+            "diff_stat": "\n".join(diff_lines[:25]),
+            "diff_stat_truncated": len(diff_lines) > 25,
+        }
+
+    return {
+        "branch": branch,
+        "tip_sha": tip_sha,
+        "upstream_track": upstream_track,
+        "upstream_gone": upstream_gone,
+        "ahead_count": ahead_count,
+        "behind_count": behind_count,
+        "merged": merged,
+        "cherry_equivalent": cherry_equivalent,
+        "is_untouched": is_untouched,
+        "idle": idle,
+        "min_age_seconds": min_age,
+        "missing_signals": missing_signals,
+        "reflog_ts": reflog_info["newest_ts"],
+        "commit_ct": commit_ct,
+        "qualifies_green": qualifies_green,
+        "green_reason": green_reason,
+        "reasons": reasons,
+        "preview": preview,
+    }
+
+
+def list_local_branches(repo: str) -> List[Tuple[str, str, str]]:
+    proc = run_git(
+        repo,
+        [
+            "for-each-ref",
+            "--format=%(refname:short)%00%(objectname)%00%(upstream:track)",
+            "refs/heads",
+        ],
+        check=True,
+    )
+    branches: List[Tuple[str, str, str]] = []
+    for line in proc.stdout.splitlines():
+        if not line:
+            continue
+        parts = line.split("\x00")
+        if len(parts) >= 2:
+            branches.append((parts[0], parts[1], parts[2] if len(parts) > 2 else ""))
+    branches.sort(key=lambda x: x[0])
+    return branches
+
+
+def inspect_worktree_state(
+    ctx: Dict[str, Any],
+    wt: Dict[str, Any],
+    branch_infos: Dict[str, Dict[str, Any]],
+    now: float,
+    idle_seconds: int,
+) -> Dict[str, Any]:
+    wt_path = wt["path"]
+    if wt["prunable"] or not wt["exists"]:
+        # Check admin HEAD mtime if discoverable via git worktree admin dir.
+        admin_head_mtime: Optional[float] = None
+        wt_admin_root = os.path.join(ctx["git_common_dir"], "worktrees")
+        if os.path.isdir(wt_admin_root):
+            try:
+                for entry in os.scandir(wt_admin_root):
+                    gitdir_file = os.path.join(entry.path, "gitdir")
+                    if os.path.isfile(gitdir_file):
+                        try:
+                            pointed = pathlib.Path(gitdir_file).read_text(encoding="utf-8", errors="replace").strip()
+                            pointed_parent = os.path.normpath(os.path.dirname(pointed))
+                            if pointed_parent == os.path.normpath(wt["raw_path"]) or pointed_parent == wt_path:
+                                head_file = os.path.join(entry.path, "HEAD")
+                                if os.path.exists(head_file):
+                                    admin_head_mtime = os.lstat(head_file).st_mtime
+                                break
+                        except OSError:
+                            continue
+            except OSError:
+                pass
+        if admin_head_mtime is not None:
+            idle, min_age, _ = evaluate_idle(now, idle_seconds, [("admin_head", admin_head_mtime)])
+        else:
+            idle, min_age = True, None
+        zone = "green" if idle else "yellow"
+        reasons = ["prunable_missing_dir"] if idle else ["prunable_missing_dir", "hot_admin_head"]
+        return {
+            "zone": zone,
+            "idle": idle,
+            "min_age_seconds": min_age,
+            "size_bytes": 0,
+            "is_dirty": False,
+            "dirty_digest": sha256_bytes(b""),
+            "identical_ignored": [],
+            "unique_ignored": [],
+            "unverifiable_ignored": False,
+            "unverifiable_reasons": [],
+            "reasons": reasons,
+            "preview": {},
+        }
+
+    status_proc = run_git(
+        wt_path,
+        ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
+        check=True,
+        binary=True,
+    )
+    non_ignored, ignored_paths = parse_status_porcelain_z(status_proc.stdout)
+    is_dirty = len(non_ignored) > 0
+    dirty_digest = compute_dirty_digest(wt_path, non_ignored)
+
+    ignored_info = inspect_worktree_ignored_files(wt_path, ignored_paths, ctx["reference_worktrees"])
+
+    # Gather idle signals.
+    signals: List[Tuple[str, Optional[float]]] = []
+    for git_file in ("index", "HEAD"):
+        p_proc = run_git(wt_path, ["rev-parse", "--git-path", git_file])
+        if p_proc.returncode == 0:
+            raw_p = p_proc.stdout.strip()
+            abs_gf = raw_p if os.path.isabs(raw_p) else os.path.join(wt_path, raw_p)
+            try:
+                signals.append((f"wt_{git_file}", os.lstat(abs_gf).st_mtime))
+            except OSError:
+                signals.append((f"wt_{git_file}", None))
+        else:
+            signals.append((f"wt_{git_file}", None))
+
+    dirty_newest: Optional[float] = None
+    for _, rel in non_ignored:
+        abs_f = os.path.join(wt_path, rel)
+        if os.path.lexists(abs_f):
+            try:
+                mt = os.lstat(abs_f).st_mtime
+                if dirty_newest is None or mt > dirty_newest:
+                    dirty_newest = mt
+            except OSError:
+                signals.append((f"dirty:{rel}", None))
+    if dirty_newest is not None:
+        signals.append(("dirty_files", dirty_newest))
+
+    if ignored_info["newest_mtime"] is not None:
+        signals.append(("ignored_files", ignored_info["newest_mtime"]))
+
+    branch_name = wt["branch"]
+    b_info = branch_infos.get(branch_name) if branch_name else None
+    if b_info is not None:
+        signals.append(("branch_reflog", b_info["reflog_ts"]))
+        signals.append(("branch_commit", b_info["commit_ct"]))
+
+    idle, min_age, missing_signals = evaluate_idle(now, idle_seconds, signals)
+    size_bytes = dir_size_bytes(wt_path)
+
+    base_sha = ctx["base_sha"]
+    detached_at_base = bool(wt["detached"] and base_sha and wt["head"] == base_sha)
+    mounted_branch_green = bool(b_info is not None and b_info["qualifies_green"])
+
+    has_unique_ignored = len(ignored_info["unique_ignored"]) > 0 or ignored_info["unverifiable_ignored"]
+
+    reasons: List[str] = []
+    if not is_dirty and idle and not has_unique_ignored and (detached_at_base or mounted_branch_green):
+        zone = "green"
+        if detached_at_base:
+            reasons.append("clean_detached_at_base")
+        elif b_info and b_info["green_reason"]:
+            reasons.append(f"clean_mounted_{b_info['green_reason']}")
+        if ignored_info["identical_ignored"]:
+            reasons.append("has_identical_ignored_copies")
+    else:
+        zone = "yellow"
+        if is_dirty:
+            reasons.append("dirty_worktree")
+        if not idle:
+            reasons.append("hot_or_unreadable_signal")
+            for sig in missing_signals:
+                reasons.append(f"missing_signal:{sig}")
+        if ignored_info["unique_ignored"]:
+            reasons.append("unique_or_modified_ignored_files")
+        if ignored_info["unverifiable_ignored"]:
+            reasons.append("unverifiable_ignored_files")
+        if wt["detached"] and not detached_at_base:
+            reasons.append("detached_not_at_base")
+        if branch_name and not mounted_branch_green:
+            if b_info is None:
+                reasons.append("protected_branch_mounted")
+            else:
+                if b_info["is_untouched"]:
+                    reasons.append("untouched_branch")
+                elif b_info["green_reason"] is None:
+                    reasons.append("unmerged_branch")
+
+    preview: Dict[str, Any] = {}
+    if zone == "yellow":
+        if is_dirty:
+            diff_stat = run_git(wt_path, ["diff", "--stat"]).stdout.splitlines()
+            preview["status_entries"] = [f"{c} {p}" for c, p in non_ignored[:20]]
+            preview["status_truncated"] = len(non_ignored) > 20
+            preview["diff_stat"] = "\n".join(diff_stat[:20])
+        if ignored_info["unique_ignored"]:
+            preview["unique_ignored_files"] = [
+                {"path": x["path"], "reason": x["reason"]} for x in ignored_info["unique_ignored"]
+            ]
+        if ignored_info["unverifiable_reasons"]:
+            preview["unverifiable_reasons"] = ignored_info["unverifiable_reasons"]
+
+    return {
+        "zone": zone,
+        "idle": idle,
+        "min_age_seconds": min_age,
+        "size_bytes": size_bytes,
+        "is_dirty": is_dirty,
+        "dirty_digest": dirty_digest,
+        "identical_ignored": ignored_info["identical_ignored"],
+        "unique_ignored": ignored_info["unique_ignored"],
+        "unverifiable_ignored": ignored_info["unverifiable_ignored"],
+        "unverifiable_reasons": ignored_info["unverifiable_reasons"],
+        "reasons": reasons,
+        "preview": preview,
+    }
+
+
+def git_tree_blobs(repo: str, tree_ref: str, paths: Sequence[str]) -> Dict[str, Tuple[str, str]]:
+    """Return {relpath: (mode, oid)} for the given paths in tree_ref."""
+    if not paths:
+        return {}
+    result: Dict[str, Tuple[str, str]] = {}
+    # Chunk paths to avoid OS argv limits.
+    chunk_size = 200
+    for i in range(0, len(paths), chunk_size):
+        chunk = list(paths[i : i + chunk_size])
+        proc = run_git(repo, ["ls-tree", "-z", tree_ref, "--", *chunk], binary=True)
+        if proc.returncode != 0:
+            continue
+        for entry in proc.stdout.split(b"\x00"):
+            if not entry:
+                continue
+            tab_idx = entry.find(b"\t")
+            if tab_idx == -1:
+                continue
+            meta = entry[:tab_idx].decode("ascii", "replace").split()
+            path = normalize_relpath(entry[tab_idx + 1 :].decode("utf-8", "surrogateescape"))
+            if len(meta) >= 3:
+                result[path] = (meta[0], meta[2])
+    return result
+
+
+def parse_stash_tracked_diff(repo: str, parent_sha: str, stash_oid: str) -> Optional[List[Tuple[str, str]]]:
+    """Return list of (status, path) between stash^1 and stash, or None on error."""
+    proc = run_git(repo, ["diff", "--name-status", "-z", "--no-renames", parent_sha, stash_oid], binary=True)
+    if proc.returncode != 0:
+        return None
+    tokens = proc.stdout.split(b"\x00")
+    changes: List[Tuple[str, str]] = []
+    i = 0
+    while i + 1 < len(tokens):
+        status_b = tokens[i]
+        path_b = tokens[i + 1]
+        i += 2
+        if not status_b:
+            break
+        status = status_b.decode("ascii", "replace")
+        path = normalize_relpath(path_b.decode("utf-8", "surrogateescape"))
+        changes.append((status, path))
+    return changes
+
+
+def list_stash_untracked_tree(repo: str, stash_oid: str) -> Dict[str, Tuple[str, str]]:
+    check = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{stash_oid}^3"])
+    if check.returncode != 0:
+        return {}
+    proc = run_git(repo, ["ls-tree", "-r", "-z", f"{stash_oid}^3"], binary=True)
+    if proc.returncode != 0:
+        return {}
+    result: Dict[str, Tuple[str, str]] = {}
+    for entry in proc.stdout.split(b"\x00"):
+        if not entry:
+            continue
+        tab_idx = entry.find(b"\t")
+        if tab_idx == -1:
+            continue
+        meta = entry[:tab_idx].decode("ascii", "replace").split()
+        path = normalize_relpath(entry[tab_idx + 1 :].decode("utf-8", "surrogateescape"))
+        if len(meta) >= 3:
+            result[path] = (meta[0], meta[2])
+    return result
+
+
+def stash_exact_matches_target(
+    repo: str,
+    stash_oid: str,
+    tracked_changes: Sequence[Tuple[str, str]],
+    untracked_blobs: Dict[str, Tuple[str, str]],
+    target_sha: str,
+) -> bool:
+    """Strictly prove every tracked/untracked change in stash is already identical on target_sha."""
+    present_paths: List[str] = []
+    deleted_paths: List[str] = []
+    for status, path in tracked_changes:
+        if status == "D":
+            deleted_paths.append(path)
+        elif status in ("A", "M", "T"):
+            present_paths.append(path)
+        else:
+            # Unknown or complex status -> refuse to classify as deterministic green.
+            return False
+
+    all_paths = sorted(set(present_paths) | set(deleted_paths) | set(untracked_blobs.keys()))
+    if not all_paths:
+        return True
+
+    stash_blobs = git_tree_blobs(repo, stash_oid, present_paths)
+    target_blobs = git_tree_blobs(repo, target_sha, all_paths)
+
+    for p in present_paths:
+        if p not in stash_blobs or target_blobs.get(p) != stash_blobs[p]:
+            return False
+    for p in deleted_paths:
+        if p in target_blobs:
+            return False
+    for p, expected in untracked_blobs.items():
+        if target_blobs.get(p) != expected:
+            return False
+    return True
+
+
+def list_stashes_live(repo: str) -> List[Dict[str, Any]]:
+    check = run_git(repo, ["rev-parse", "--verify", "--quiet", "refs/stash"])
+    if check.returncode != 0:
+        return []
+    proc = run_git(repo, ["log", "-g", "--format=%H%x00%gd%x00%ct%x00%gs", "refs/stash"])
+    if proc.returncode != 0:
+        return []
+    stashes: List[Dict[str, Any]] = []
+    for line in proc.stdout.splitlines():
+        if not line.strip():
+            continue
+        parts = line.split("\x00")
+        if len(parts) < 4:
+            continue
+        oid, reflog_sel, ct_str, subject = parts[0], parts[1], parts[2], parts[3]
+        m = re.search(r"stash@\{(\d+)\}", reflog_sel)
+        idx = int(m.group(1)) if m else len(stashes)
+        stashes.append(
+            {
+                "oid": oid,
+                "selector": f"stash@{{{idx}}}",
+                "index": idx,
+                "commit_ct": int(ct_str) if ct_str.isdigit() else None,
+                "subject": subject,
+            }
+        )
+    return stashes
+
+
+def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dict[str, Any]]:
+    repo = ctx["active_worktree"]
+    targets: List[Tuple[str, str]] = []
+    if ctx["base_sha"]:
+        targets.append((ctx["base_branch"] or "base", ctx["base_sha"]))
+    if ctx["head_sha"] and ctx["head_sha"] != ctx["base_sha"]:
+        targets.append(("HEAD", ctx["head_sha"]))
+
+    items: List[Dict[str, Any]] = []
+    for st in list_stashes_live(repo):
+        oid = st["oid"]
+        idle, min_age, missing_signals = evaluate_idle(now, idle_seconds, [("stash_commit", st["commit_ct"])])
+
+        parent_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{oid}^1"])
+        parent_sha = parent_proc.stdout.strip() if parent_proc.returncode == 0 else None
+        tracked_changes = parse_stash_tracked_diff(repo, parent_sha, oid) if parent_sha else None
+        untracked_blobs = list_stash_untracked_tree(repo, oid)
+
+        empty_stash = tracked_changes is not None and len(tracked_changes) == 0 and len(untracked_blobs) == 0
+        matched_target: Optional[str] = None
+        if not empty_stash and tracked_changes is not None:
+            for label, t_sha in targets:
+                if stash_exact_matches_target(repo, oid, tracked_changes, untracked_blobs, t_sha):
+                    matched_target = label
+                    break
+
+        reasons: List[str] = []
+        if idle and (empty_stash or matched_target is not None):
+            zone = "green"
+            reasons.append("empty_stash" if empty_stash else f"exact_blob_match:{matched_target}")
+        else:
+            zone = "yellow"
+            if not idle:
+                reasons.append("hot_or_unreadable_signal")
+                for sig in missing_signals:
+                    reasons.append(f"missing_signal:{sig}")
+            if not empty_stash and matched_target is None:
+                reasons.append("unique_or_diverged_patch")
+
+        preview: Dict[str, Any] = {}
+        if zone == "yellow":
+            stat_proc = run_git(repo, ["stash", "show", "--stat", oid])
+            stat_lines = stat_proc.stdout.splitlines() if stat_proc.returncode == 0 else []
+            preview = {
+                "subject": st["subject"],
+                "diff_stat": "\n".join(stat_lines[:25]),
+                "diff_stat_truncated": len(stat_lines) > 25,
+                "untracked_files": sorted(untracked_blobs.keys())[:20],
+                "untracked_truncated": len(untracked_blobs) > 20,
+            }
+
+        items.append(
+            {
+                "zone": zone,
+                "category": "stash",
+                "name": st["selector"],
+                "path": None,
+                "size_bytes": 0,
+                "idle": idle,
+                "min_age_seconds": min_age,
+                "reasons": reasons,
+                "fingerprint": {
+                    "oid": oid,
+                },
+                "details": {
+                    "oid": oid,
+                    "selector_at_scan": st["selector"],
+                    "subject": st["subject"],
+                    "tracked_file_count": len(tracked_changes) if tracked_changes is not None else None,
+                    "untracked_file_count": len(untracked_blobs),
+                    "matched_target": matched_target,
+                },
+                "preview": preview,
+            }
+        )
+    return items
+
+
+def classify_scratch_or_temp(relpath: str) -> Optional[str]:
+    """Return 'temp_green' | 'swap_yellow' | 'scratch_yellow' | None."""
+    norm = normalize_relpath(relpath).rstrip("/")
+    if not norm or is_protected_persistent_path(norm):
+        return None
+    base = norm.split("/")[-1]
+    lower_base = base.lower()
+
+    for suf in TEMP_GREEN_SUFFIXES:
+        if lower_base.endswith(suf):
+            return "temp_green"
+    for suf in SWAP_YELLOW_SUFFIXES:
+        if lower_base.endswith(suf):
+            return "swap_yellow"
+
+    for d in AI_SCRATCH_DIRS:
+        if norm == d or norm.startswith(d + "/"):
+            return "scratch_yellow"
+
+    if is_general_excluded_doc(norm):
+        return None
+
+    for prefix in AI_SCRATCH_NAME_PREFIXES:
+        if base.startswith(prefix):
+            return "scratch_yellow"
+    for sub in AI_SCRATCH_NAME_SUBSTRINGS:
+        if sub in base:
+            return "scratch_yellow"
+    return None
+
+
+def read_bounded_preview(abs_path: str, max_lines: int, max_bytes: int) -> Dict[str, Any]:
+    if os.path.isdir(abs_path) and not os.path.islink(abs_path):
+        try:
+            entries = sorted(os.listdir(abs_path))
+        except OSError as exc:
+            return {"is_dir": True, "error": str(exc)}
+        return {
+            "is_dir": True,
+            "entries": entries[:20],
+            "truncated": len(entries) > 20,
+        }
+    try:
+        with open(abs_path, "rb") as fh:
+            raw = fh.read(max_bytes + 1)
+    except OSError as exc:
+        return {"error": str(exc)}
+    truncated_bytes = len(raw) > max_bytes
+    raw = raw[:max_bytes]
+    if b"\x00" in raw:
+        return {"binary": True}
+    text = raw.decode("utf-8", errors="replace")
+    lines = text.splitlines()
+    truncated_lines = len(lines) > max_lines
+    return {
+        "binary": False,
+        "text": "\n".join(lines[:max_lines]),
+        "truncated": truncated_bytes or truncated_lines,
+    }
+
+
+def list_tracked_paths(wt_path: str) -> Set[str]:
+    proc = run_git(wt_path, ["ls-files", "-z"], binary=True)
+    if proc.returncode != 0:
+        return set()
+    return {
+        normalize_relpath(tok.decode("utf-8", "surrogateescape"))
+        for tok in proc.stdout.split(b"\x00")
+        if tok
+    }
+
+
+def scan_scratch_and_temp_files(
+    ctx: Dict[str, Any],
+    kept_worktrees: Sequence[str],
+    all_registered_worktree_paths: Sequence[str],
+    now: float,
+    idle_seconds: int,
+    max_scratch_previews: int,
+    max_preview_lines: int,
+    max_preview_bytes: int,
+) -> List[Dict[str, Any]]:
+    items: List[Dict[str, Any]] = []
+    seen_abs: Set[str] = set()
+
+    for wt_path in kept_worktrees:
+        if not os.path.isdir(wt_path):
+            continue
+        tracked = list_tracked_paths(wt_path)
+        candidate_rels: Set[str] = set()
+
+        other_registered_worktrees = [rw for rw in all_registered_worktree_paths if rw != wt_path]
+
+        # 1. All untracked, non-ignored files via Git (fast, skips node_modules/.venv).
+        untracked_proc = run_git(wt_path, ["ls-files", "--others", "--exclude-standard", "-z"], binary=True)
+        if untracked_proc.returncode == 0:
+            for tok in untracked_proc.stdout.split(b"\x00"):
+                if not tok:
+                    continue
+                rel = normalize_relpath(tok.decode("utf-8", "surrogateescape"))
+                # Collapse paths under .claude/worktrees/<child>/... or .worktrees/<child>/...
+                # to the top-level orphaned entry so Step 1 and Step 2 never double-list.
+                for wt_container in (".claude/worktrees/", ".worktrees/"):
+                    if rel.startswith(wt_container):
+                        rest = rel[len(wt_container) :]
+                        top_child = rest.split("/", 1)[0]
+                        rel = f"{wt_container}{top_child}"
+                        break
+                if classify_scratch_or_temp(rel) is not None:
+                    candidate_rels.add(rel)
+
+        # 1b. Also pick up individual ignored temp/swap files (e.g. *.swp, *.orig
+        #     listed in .gitignore) without walking ignored cache dirs.
+        ign_proc = run_git(
+            wt_path,
+            ["status", "--porcelain=v1", "-z", "--ignored=traditional"],
+            binary=True,
+        )
+        if ign_proc.returncode == 0:
+            _, ign_paths = parse_status_porcelain_z(ign_proc.stdout)
+            for rel in ign_paths:
+                if rel.endswith("/"):
+                    continue
+                if classify_scratch_or_temp(rel) in ("temp_green", "swap_yellow"):
+                    candidate_rels.add(rel)
+
+        # 2. Explicitly probe known AI scratch directories (even when gitignored),
+        #    deduplicating against registered Git worktrees and tracked files.
+        for scratch_dir in AI_SCRATCH_DIRS:
+            abs_dir = os.path.join(wt_path, scratch_dir)
+            if not os.path.isdir(abs_dir) or os.path.islink(abs_dir):
+                continue
+            if scratch_dir in (".claude/worktrees", ".worktrees"):
+                # Inspect immediate children so orphaned folders are flagged per-entry
+                # and registered Git worktrees are skipped cleanly.
+                try:
+                    with os.scandir(abs_dir) as it:
+                        for entry in it:
+                            entry_abs = realpath_str(entry.path)
+                            if any(path_overlap(entry_abs, rw) for rw in other_registered_worktrees):
+                                continue
+                            rel = normalize_relpath(f"{scratch_dir}/{entry.name}")
+                            if rel in tracked or any(t.startswith(rel + "/") for t in tracked):
+                                continue
+                            if is_protected_persistent_path(rel):
+                                continue
+                            candidate_rels.add(rel)
+                except OSError:
+                    continue
+            else:
+                stack = [(scratch_dir, abs_dir)]
+                while stack:
+                    cur_rel, cur_abs = stack.pop()
+                    try:
+                        with os.scandir(cur_abs) as it:
+                            for entry in it:
+                                child_rel = normalize_relpath(f"{cur_rel}/{entry.name}")
+                                child_abs = realpath_str(entry.path)
+                                if any(path_overlap(child_abs, rw) for rw in other_registered_worktrees):
+                                    continue
+                                if is_protected_persistent_path(child_rel):
+                                    continue
+                                if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                                    if child_rel not in tracked:
+                                        candidate_rels.add(child_rel)
+                                elif entry.is_dir(follow_symlinks=False):
+                                    stack.append((child_rel, entry.path))
+                    except OSError:
+                        continue
+
+        for rel in sorted(candidate_rels):
+            abs_p = os.path.join(wt_path, rel)
+            norm_abs = os.path.normpath(abs_p)
+            if norm_abs in seen_abs or not os.path.lexists(abs_p):
+                continue
+            if rel in tracked or any(t.startswith(rel + "/") for t in tracked):
+                continue
+            if is_protected_persistent_path(rel):
+                continue
+            if any(
+                path_overlap(realpath_str(abs_p), rw)
+                for rw in all_registered_worktree_paths
+                if rw != wt_path
+            ):
+                continue
+
+            kind = classify_scratch_or_temp(rel)
+            if kind is None:
+                continue
+            seen_abs.add(norm_abs)
+
+            is_dir = os.path.isdir(abs_p) and not os.path.islink(abs_p)
+            max_mtime_ns = max_tree_mtime_ns(abs_p)
+            mtime = (max_mtime_ns / 1_000_000_000.0) if max_mtime_ns is not None else None
+            idle, min_age, missing_signals = evaluate_idle(now, idle_seconds, [("mtime", mtime)])
+            size_bytes = dir_size_bytes(abs_p)
+
+            try:
+                st = os.lstat(abs_p)
+                mtime_ns = st.st_mtime_ns
+            except OSError:
+                mtime_ns = None
+
+            file_sha: Optional[str] = None
+            if not is_dir:
+                try:
+                    file_sha = sha256_path(abs_p)
+                except OSError:
+                    file_sha = None
+
+            if kind == "temp_green":
+                category = "temp_file"
+                zone = "green" if idle else "yellow"
+                reasons = ["idle_temp_leftover"] if idle else ["hot_temp_leftover"]
+            elif kind == "swap_yellow":
+                category = "temp_file"
+                zone = "yellow"
+                reasons = ["editor_swap_file"] + ([] if idle else ["hot"])
+            else:
+                category = "scratch_file"
+                zone = "yellow"
+                reasons = ["ai_scratch_candidate"] + ([] if idle else ["hot"])
+            for sig in missing_signals:
+                reasons.append(f"missing_signal:{sig}")
+
+            items.append(
+                {
+                    "zone": zone,
+                    "category": category,
+                    "name": rel,
+                    "path": abs_p,
+                    "size_bytes": size_bytes,
+                    "idle": idle,
+                    "min_age_seconds": min_age,
+                    "reasons": reasons,
+                    "fingerprint": {
+                        "worktree_path": wt_path,
+                        "relpath": rel,
+                        "is_dir": is_dir,
+                        "mtime_ns": mtime_ns,
+                        "max_mtime_ns": max_mtime_ns,
+                        "size_bytes": size_bytes,
+                        "sha256": file_sha,
+                    },
+                    "details": {
+                        "worktree_path": wt_path,
+                        "relpath": rel,
+                        "is_dir": is_dir,
+                        "mtime": int(mtime) if mtime is not None else None,
+                    },
+                    "preview": {},
+                }
+            )
+
+    # Attach bounded previews for up to max_scratch_previews yellow scratch files
+    # (prioritizing newest files first).
+    scratch_indices = [
+        idx for idx, it in enumerate(items) if it["category"] == "scratch_file" and it["zone"] == "yellow"
+    ]
+    scratch_indices.sort(key=lambda idx: items[idx]["details"].get("mtime") or 0, reverse=True)
+    for rank, idx in enumerate(scratch_indices):
+        if rank < max_scratch_previews:
+            items[idx]["preview"] = read_bounded_preview(
+                items[idx]["path"], max_preview_lines, max_preview_bytes
+            )
+        else:
+            items[idx]["preview"] = {"preview_omitted": True}
+
+    return items
+
+
+def build_scan_result(
+    repo_arg: str,
+    scope: str,
+    idle_seconds: int,
+    max_scratch_previews: int,
+    max_preview_lines: int,
+    max_preview_bytes: int,
+    snapshot_out: Optional[str],
+) -> Dict[str, Any]:
+    now = time.time()
+    ctx = discover_repo_context(repo_arg)
+    repo = ctx["active_worktree"]
+
+    protected_worktree_paths: Set[str] = {ctx["active_worktree"], ctx["primary_worktree"]}
+    protected_checked_out_branches: Set[str] = set()
+    protected_locked_worktrees: List[Dict[str, Any]] = []
+    all_registered_worktree_paths: List[str] = []
+
+    for wt in ctx["worktrees"]:
+        all_registered_worktree_paths.append(wt["path"])
+        is_protected_wt = wt["bare"] or wt["locked"] or wt["path"] in protected_worktree_paths
+        if is_protected_wt:
+            protected_worktree_paths.add(wt["path"])
+            if wt["branch"]:
+                protected_checked_out_branches.add(wt["branch"])
+        if wt["locked"]:
+            protected_locked_worktrees.append(
+                {"path": wt["path"], "branch": wt["branch"], "reason": wt["locked_reason"]}
+            )
+
+    if ctx["current_branch"]:
+        protected_checked_out_branches.add(ctx["current_branch"])
+
+    # Inspect all non-protected local branches first so worktree inspection can
+    # reference branch status accurately.
+    raw_branches = list_local_branches(repo)
+    branch_infos: Dict[str, Dict[str, Any]] = {}
+    for b_name, tip_sha, track in raw_branches:
+        if is_protected_branch_name(b_name, ctx["base_branch"], protected_checked_out_branches):
+            continue
+        branch_infos[b_name] = inspect_branch(ctx, b_name, tip_sha, track, now, idle_seconds)
+
+    items: List[Dict[str, Any]] = []
+
+    # 1. Worktrees
+    candidate_worktrees_by_branch: Dict[str, Dict[str, Any]] = {}
+    kept_worktrees_for_scratch: List[str] = list(ctx["reference_worktrees"])
+
+    for wt in ctx["worktrees"]:
+        if wt["path"] in protected_worktree_paths:
+            continue
+        state = inspect_worktree_state(ctx, wt, branch_infos, now, idle_seconds)
+        wt_item = {
+            "zone": state["zone"],
+            "category": "worktree",
+            "name": os.path.basename(wt["path"]) or wt["path"],
+            "path": wt["path"],
+            "size_bytes": state["size_bytes"],
+            "idle": state["idle"],
+            "min_age_seconds": state["min_age_seconds"],
+            "reasons": state["reasons"],
+            "fingerprint": {
+                "path": wt["path"],
+                "raw_path": wt["raw_path"],
+                "prunable": bool(wt["prunable"] or not wt["exists"]),
+                "head_sha": wt["head"],
+                "branch": wt["branch"],
+                "is_dirty": state["is_dirty"],
+                "dirty_digest": state["dirty_digest"],
+                "identical_ignored": state["identical_ignored"],
+                "unique_ignored": state["unique_ignored"],
+                "unverifiable_ignored": state["unverifiable_ignored"],
+            },
+            "details": {
+                "path": wt["path"],
+                "branch": wt["branch"],
+                "detached": wt["detached"],
+                "prunable": bool(wt["prunable"] or not wt["exists"]),
+                "is_dirty": state["is_dirty"],
+                "identical_ignored_paths": [x["path"] for x in state["identical_ignored"]],
+                "unique_ignored_paths": [x["path"] for x in state["unique_ignored"]],
+            },
+            "preview": state["preview"],
+        }
+        items.append(wt_item)
+        if wt["branch"]:
+            candidate_worktrees_by_branch[wt["branch"]] = wt_item
+        if state["zone"] == "yellow" and wt["exists"] and wt["path"] not in kept_worktrees_for_scratch:
+            kept_worktrees_for_scratch.append(wt["path"])
+
+    # 2. Local branches
+    for b_name, b_info in branch_infos.items():
+        mounted_wt = candidate_worktrees_by_branch.get(b_name)
+        zone = "green" if b_info["qualifies_green"] else "yellow"
+        reasons = list(b_info["reasons"])
+        if mounted_wt is not None and mounted_wt["zone"] == "yellow" and zone == "green":
+            # Prevent "clean all green" from trying to delete a branch mounted in a yellow worktree.
+            zone = "yellow"
+            reasons.append("mounted_in_yellow_worktree")
+
+        items.append(
+            {
+                "zone": zone,
+                "category": "branch",
+                "name": b_name,
+                "path": None,
+                "size_bytes": 0,
+                "idle": b_info["idle"],
+                "min_age_seconds": b_info["min_age_seconds"],
+                "reasons": reasons,
+                "fingerprint": {
+                    "branch": b_name,
+                    "tip_sha": b_info["tip_sha"],
+                    "merged": b_info["merged"],
+                    "zone": zone,
+                },
+                "details": {
+                    "tip_sha": b_info["tip_sha"],
+                    "merged": b_info["merged"],
+                    "cherry_equivalent": b_info["cherry_equivalent"],
+                    "upstream_track": b_info["upstream_track"],
+                    "ahead_count": b_info["ahead_count"],
+                    "behind_count": b_info["behind_count"],
+                    "is_untouched": b_info["is_untouched"],
+                    "mounted_in_worktree": mounted_wt["path"] if mounted_wt else None,
+                },
+                "preview": b_info["preview"],
+            }
+        )
+
+    # 3. Stashes & 4. Scratch/Temp files (only when scope == "all")
+    if scope == "all":
+        items.extend(scan_stashes(ctx, now, idle_seconds))
+        items.extend(
+            scan_scratch_and_temp_files(
+                ctx,
+                kept_worktrees_for_scratch,
+                all_registered_worktree_paths,
+                now,
+                idle_seconds,
+                max_scratch_previews,
+                max_preview_lines,
+                max_preview_bytes,
+            )
+        )
+
+    # Stable ordering: green first (worktree -> branch -> stash -> temp_file -> scratch_file),
+    # then yellow in same category order.
+    cat_order = {"worktree": 0, "branch": 1, "stash": 2, "temp_file": 3, "scratch_file": 4}
+    zone_order = {"green": 0, "yellow": 1}
+    items.sort(key=lambda x: (zone_order[x["zone"]], cat_order[x["category"]], x["name"], x["path"] or ""))
+
+    for idx, item in enumerate(items, start=1):
+        item["id"] = idx
+
+    # Link mounted_in_worktree_id for convenience in reports.
+    wt_id_by_path = {it["path"]: it["id"] for it in items if it["category"] == "worktree" and it["path"]}
+    for it in items:
+        if it["category"] == "branch":
+            m_path = it["details"].get("mounted_in_worktree")
+            if m_path and m_path in wt_id_by_path:
+                it["details"]["mounted_in_worktree_id"] = wt_id_by_path[m_path]
+
+    green_count = sum(1 for it in items if it["zone"] == "green")
+    yellow_count = sum(1 for it in items if it["zone"] == "yellow")
+    reclaimable_bytes = sum(it["size_bytes"] for it in items)
+
+    if snapshot_out:
+        snapshot_path = os.path.abspath(snapshot_out)
+    else:
+        repo_hash = hashlib.sha256(ctx["git_common_dir"].encode("utf-8")).hexdigest()[:10]
+        ts_str = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        fname = f"repo-clean-{repo_hash}-{ts_str}-{os.getpid()}.json"
+        snapshot_path = os.path.join(tempfile.gettempdir(), fname)
+
+    result = {
+        "schema_version": SCHEMA_VERSION,
+        "scanned_at": int(now),
+        "snapshot_path": snapshot_path,
+        "repo": {
+            "active_worktree": ctx["active_worktree"],
+            "primary_worktree": ctx["primary_worktree"],
+            "reference_worktrees": ctx["reference_worktrees"],
+            "git_common_dir": ctx["git_common_dir"],
+            "git_dir_size_bytes": ctx["git_dir_size_bytes"],
+            "git_dir_large_tip": ctx["git_dir_large_tip"],
+            "base_branch": ctx["base_branch"],
+            "base_ref": ctx["base_ref"],
+            "base_sha": ctx["base_sha"],
+            "current_branch": ctx["current_branch"],
+            "head_sha": ctx["head_sha"],
+            "remotes": ctx["remotes"],
+            "scope": scope,
+            "idle_seconds": idle_seconds,
+        },
+        "summary": {
+            "total_candidates": len(items),
+            "green_count": green_count,
+            "yellow_count": yellow_count,
+            "reclaimable_bytes": reclaimable_bytes,
+            "protected_locked_worktrees": protected_locked_worktrees,
+        },
+        "items": items,
+    }
+
+    os.makedirs(os.path.dirname(snapshot_path), exist_ok=True)
+    with open(snapshot_path, "w", encoding="utf-8") as fh:
+        json.dump(result, fh, ensure_ascii=False, indent=2)
+
+    return result
+
+
+def slugify(text: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", text).strip("-")
+    return cleaned or "repo"
+
+
+def make_unique_dest(dest_path: str) -> str:
+    if not os.path.lexists(dest_path):
+        return dest_path
+    base, ext = os.path.splitext(dest_path)
+    n = 1
+    while True:
+        cand = f"{base}-{n}{ext}"
+        if not os.path.lexists(cand):
+            return cand
+        n += 1
+
+
+def move_to_trash_or_fallback(
+    abs_path: str,
+    rel_hint: str,
+    repo_slug: str,
+    run_ts: str,
+    trash_mode: str,
+    fallback_dir: Optional[str],
+    dry_run: bool,
+) -> Dict[str, str]:
+    """Move a file or directory to OS Trash, falling back to an out-of-repo backup dir."""
+    if trash_mode == "auto":
+        if sys.platform == "darwin" and shutil.which("trash"):
+            method = "macos_trash"
+            dest_desc = os.path.join(os.path.expanduser("~"), ".Trash", os.path.basename(abs_path))
+            if not dry_run:
+                proc = subprocess.run(["trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                if proc.returncode == 0:
+                    return {"original": abs_path, "method": method, "destination": dest_desc}
+            else:
+                return {"original": abs_path, "method": method, "destination": dest_desc}
+
+        if shutil.which("gio"):
+            method = "gio_trash"
+            if not dry_run:
+                proc = subprocess.run(["gio", "trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                if proc.returncode == 0:
+                    return {"original": abs_path, "method": method, "destination": "OS Trash (gio)"}
+            else:
+                return {"original": abs_path, "method": method, "destination": "OS Trash (gio)"}
+
+        if shutil.which("trash-put"):
+            method = "trash_put"
+            if not dry_run:
+                proc = subprocess.run(["trash-put", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                if proc.returncode == 0:
+                    return {"original": abs_path, "method": method, "destination": "OS Trash (trash-put)"}
+            else:
+                return {"original": abs_path, "method": method, "destination": "OS Trash (trash-put)"}
+
+    # Fallback: out-of-repo timestamped safe backup directory.
+    base_dir = fallback_dir or os.path.join(
+        os.path.expanduser("~"),
+        ".local",
+        "share",
+        "repo-clean-trash",
+        repo_slug,
+        run_ts,
+    )
+    safe_rel = normalize_relpath(rel_hint).lstrip("/")
+    if not safe_rel or safe_rel.startswith(".."):
+        safe_rel = os.path.basename(abs_path)
+    dest = make_unique_dest(os.path.join(base_dir, safe_rel))
+    if not dry_run:
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        shutil.move(abs_path, dest)
+    return {"original": abs_path, "method": "fallback_dir", "destination": dest}
+
+
+def verify_worktree_live(
+    ctx: Dict[str, Any],
+    item: Dict[str, Any],
+) -> Tuple[bool, Optional[str], Optional[Dict[str, Any]]]:
+    fp = item["fingerprint"]
+    wt_path = fp["path"]
+
+    # Defense-in-depth protection floor check.
+    if wt_path in (ctx["active_worktree"], ctx["primary_worktree"]):
+        return False, "protected: active or primary worktree", None
+
+    live_wt: Optional[Dict[str, Any]] = None
+    for wt in ctx["worktrees"]:
+        if wt["path"] == wt_path or os.path.normpath(wt["raw_path"]) == os.path.normpath(fp["raw_path"]):
+            live_wt = wt
+            break
+    if live_wt is None:
+        return False, "already_gone", None
+    if live_wt["bare"] or live_wt["locked"]:
+        return False, "protected: bare or locked worktree", None
+
+    if fp["prunable"]:
+        if live_wt["exists"]:
+            return False, "drifted: prunable worktree directory now exists", None
+        return True, None, live_wt
+
+    if not live_wt["exists"]:
+        return False, "drifted: worktree directory disappeared since scan", None
+    if live_wt["head"] != fp["head_sha"]:
+        return False, "drifted: worktree HEAD changed since scan", None
+    if live_wt["branch"] != fp["branch"]:
+        return False, "drifted: worktree branch changed since scan", None
+
+    status_proc = run_git(
+        wt_path,
+        ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
+        check=True,
+        binary=True,
+    )
+    non_ignored, ignored_paths = parse_status_porcelain_z(status_proc.stdout)
+    live_dirty = len(non_ignored) > 0
+    live_dirty_digest = compute_dirty_digest(wt_path, non_ignored)
+    if live_dirty != fp["is_dirty"] or live_dirty_digest != fp["dirty_digest"]:
+        return False, "drifted: working tree changes modified since scan", None
+
+    live_ignored = inspect_worktree_ignored_files(wt_path, ignored_paths, ctx["reference_worktrees"])
+    if live_ignored["unverifiable_ignored"] != fp["unverifiable_ignored"]:
+        return False, "drifted: ignored file state changed since scan", None
+    if live_ignored["unverifiable_ignored"]:
+        return False, "refused: unverifiable non-cache ignored files cannot be preserved automatically", None
+
+    def pairs(lst: Sequence[Dict[str, str]]) -> List[Tuple[str, str]]:
+        return sorted((x["path"], x["sha256"]) for x in lst)
+
+    if pairs(live_ignored["unique_ignored"]) != pairs(fp["unique_ignored"]):
+        return False, "drifted: unique ignored files changed since scan", None
+    if pairs(live_ignored["identical_ignored"]) != pairs(fp["identical_ignored"]):
+        return False, "drifted: identical ignored files changed or diverged from main since scan", None
+
+    return True, None, live_wt
+
+
+def verify_file_live(ctx: Dict[str, Any], item: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    fp = item["fingerprint"]
+    wt_path = fp["worktree_path"]
+    rel = fp["relpath"]
+    abs_p = item["path"]
+
+    # Defense-in-depth containment & protection floor check.
+    if not is_subpath(os.path.normpath(abs_p), wt_path):
+        return False, "protected: path outside worktree"
+    if is_protected_persistent_path(rel):
+        return False, "protected: persistent config or env file"
+    if not os.path.lexists(abs_p):
+        return False, "already_gone"
+
+    # Never delete if path is or overlaps another registered Git worktree.
+    for wt in ctx["worktrees"]:
+        if wt["path"] != wt_path and path_overlap(realpath_str(abs_p), wt["path"]):
+            return False, "protected: overlaps registered git worktree"
+
+    tracked_check = run_git(wt_path, ["ls-files", "--error-unmatch", "--", rel])
+    if tracked_check.returncode == 0:
+        return False, "protected: path is now git-tracked"
+
+    live_is_dir = os.path.isdir(abs_p) and not os.path.islink(abs_p)
+    if live_is_dir != fp["is_dir"]:
+        return False, "drifted: file type changed since scan"
+
+    try:
+        st = os.lstat(abs_p)
+    except OSError as exc:
+        return False, f"unreadable: {exc}"
+    if fp["mtime_ns"] is not None and st.st_mtime_ns != fp["mtime_ns"]:
+        return False, "drifted: file mtime changed since scan"
+
+    if not live_is_dir:
+        if dir_size_bytes(abs_p) != fp["size_bytes"]:
+            return False, "drifted: file size changed since scan"
+        try:
+            if fp["sha256"] is not None and sha256_path(abs_p) != fp["sha256"]:
+                return False, "drifted: file content changed since scan"
+        except OSError as exc:
+            return False, f"unreadable: {exc}"
+    else:
+        live_max_mtime_ns = max_tree_mtime_ns(abs_p)
+        if fp.get("max_mtime_ns") is not None and live_max_mtime_ns != fp["max_mtime_ns"]:
+            return False, "drifted: directory contents modified since scan"
+        if dir_size_bytes(abs_p) != fp["size_bytes"]:
+            return False, "drifted: directory size changed since scan"
+
+    return True, None
+
+
+def execute_clean(
+    snapshot_path: str,
+    ids_csv: str,
+    dry_run: bool,
+    trash_mode: str,
+    fallback_dir: Optional[str],
+) -> Dict[str, Any]:
+    if not os.path.isfile(snapshot_path):
+        raise RepoCleanError(f"Snapshot file not found: {snapshot_path}")
+    with open(snapshot_path, "r", encoding="utf-8") as fh:
+        snap = json.load(fh)
+    if snap.get("schema_version") != SCHEMA_VERSION:
+        raise RepoCleanError(f"Unsupported snapshot schema version: {snap.get('schema_version')}")
+
+    items_by_id: Dict[int, Dict[str, Any]] = {int(it["id"]): it for it in snap.get("items", [])}
+    selected_ids: List[int] = []
+    for raw in ids_csv.split(","):
+        tok = raw.strip()
+        if not tok:
+            continue
+        if not tok.isdigit():
+            raise RepoCleanError(f"Invalid item ID '{tok}': expected positive integers")
+        iid = int(tok)
+        if iid not in items_by_id:
+            raise RepoCleanError(f"Item ID #{iid} not found in snapshot")
+        if iid not in selected_ids:
+            selected_ids.append(iid)
+    if not selected_ids:
+        raise RepoCleanError("No item IDs provided to clean")
+
+    snap_repo = snap["repo"]
+    ctx = discover_repo_context(snap_repo["active_worktree"])
+    if ctx["git_common_dir"] != snap_repo["git_common_dir"]:
+        raise RepoCleanError("Snapshot repository does not match live git common dir")
+
+    repo = ctx["active_worktree"]
+    repo_slug = slugify(os.path.basename(ctx["primary_worktree"]))
+    run_ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+
+    selected_items = [items_by_id[i] for i in selected_ids]
+    selected_worktrees = [it for it in selected_items if it["category"] == "worktree"]
+    selected_branches = [it for it in selected_items if it["category"] == "branch"]
+    selected_stashes = [it for it in selected_items if it["category"] == "stash"]
+    selected_files = [it for it in selected_items if it["category"] in ("temp_file", "scratch_file")]
+
+    cleaned: List[Dict[str, Any]] = []
+    skipped: List[Dict[str, Any]] = []
+    failed: List[Dict[str, Any]] = []
+    recovery: Dict[str, List[Any]] = {
+        "branches": [],
+        "stashes": [],
+        "worktree_backup_stashes": [],
+        "trashed_files": [],
+    }
+    protected_stash_oids: Set[str] = set()
+    removed_worktree_paths: Set[str] = set()
+    need_worktree_prune = False
+
+    # Phase 1: Worktrees
+    for it in selected_worktrees:
+        ok, reason, live_wt = verify_worktree_live(ctx, it)
+        if not ok:
+            skipped.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": it["path"], "reason": reason})
+            continue
+        fp = it["fingerprint"]
+        wt_path = fp["path"]
+        try:
+            if fp["prunable"]:
+                need_worktree_prune = True
+                removed_worktree_paths.add(wt_path)
+                cleaned.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "size_bytes": it["size_bytes"], "action": "would_prune" if dry_run else "pruned"})
+                continue
+
+            # 1a. Back up dirty worktree to shared stash list.
+            if fp["is_dirty"]:
+                label = fp["branch"] or os.path.basename(wt_path)
+                if not dry_run:
+                    st_proc = run_git(
+                        wt_path,
+                        ["stash", "push", "--include-untracked", "-m", f"repo-clean backup: {label}"],
+                    )
+                    if st_proc.returncode != 0:
+                        failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": f"backup stash failed: {st_proc.stderr.strip()}"})
+                        continue
+                    oid_proc = run_git(repo, ["rev-parse", "--verify", "refs/stash"], check=True)
+                    backup_oid = oid_proc.stdout.strip()
+                    protected_stash_oids.add(backup_oid)
+                    recovery["worktree_backup_stashes"].append(
+                        {
+                            "worktree": wt_path,
+                            "branch": fp["branch"],
+                            "oid": backup_oid,
+                            "command": f"git stash apply {backup_oid}",
+                        }
+                    )
+                else:
+                    recovery["worktree_backup_stashes"].append(
+                        {
+                            "worktree": wt_path,
+                            "branch": fp["branch"],
+                            "oid": "<dry-run>",
+                            "command": "git stash push --include-untracked (backup)",
+                        }
+                    )
+
+            # 1b. Preserve unique non-cache ignored files to Trash / fallback dir.
+            wt_slug = slugify(os.path.basename(wt_path))
+            for ufile in fp["unique_ignored"]:
+                abs_u = os.path.join(wt_path, ufile["path"])
+                if os.path.lexists(abs_u):
+                    rec = move_to_trash_or_fallback(
+                        abs_u,
+                        rel_hint=f"worktrees/{wt_slug}/{ufile['path']}",
+                        repo_slug=repo_slug,
+                        run_ts=run_ts,
+                        trash_mode=trash_mode,
+                        fallback_dir=fallback_dir,
+                        dry_run=dry_run,
+                    )
+                    recovery["trashed_files"].append(rec)
+
+            # 1c. Remove worktree (never --force).
+            if not dry_run:
+                rm_proc = run_git(repo, ["worktree", "remove", wt_path])
+                if rm_proc.returncode != 0:
+                    failed.append(
+                        {
+                            "id": it["id"],
+                            "category": "worktree",
+                            "name": it["name"],
+                            "path": wt_path,
+                            "error": f"git worktree remove refused (not forcing): {rm_proc.stderr.strip()}",
+                        }
+                    )
+                    continue
+            need_worktree_prune = True
+            removed_worktree_paths.add(wt_path)
+            cleaned.append(
+                {
+                    "id": it["id"],
+                    "category": "worktree",
+                    "name": it["name"],
+                    "path": wt_path,
+                    "size_bytes": it["size_bytes"],
+                    "action": "would_remove" if dry_run else "removed",
+                }
+            )
+        except Exception as exc:
+            failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": str(exc)})
+
+    if need_worktree_prune and not dry_run:
+        run_git(repo, ["worktree", "prune"])
+
+    # Refresh live worktree list after Phase 1 for branch/file checks.
+    live_worktrees_after_p1 = parse_worktrees(repo)
+    protected_checked_out: Set[str] = set()
+    active_checked_out_branches: Set[str] = set()
+    for wt in live_worktrees_after_p1:
+        if wt["path"] in removed_worktree_paths and dry_run:
+            continue
+        if wt["branch"]:
+            active_checked_out_branches.add(wt["branch"])
+            if wt["path"] in (ctx["active_worktree"], ctx["primary_worktree"]) or wt["locked"] or wt["bare"]:
+                protected_checked_out.add(wt["branch"])
+    if ctx["current_branch"]:
+        protected_checked_out.add(ctx["current_branch"])
+
+    # Phase 2: Branches
+    for it in selected_branches:
+        fp = it["fingerprint"]
+        b_name = fp["branch"]
+        if is_protected_branch_name(b_name, ctx["base_branch"], protected_checked_out):
+            skipped.append({"id": it["id"], "category": "branch", "name": b_name, "reason": "protected branch"})
+            continue
+        if b_name in active_checked_out_branches:
+            skipped.append({"id": it["id"], "category": "branch", "name": b_name, "reason": "checked out in a remaining worktree"})
+            continue
+        tip_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"refs/heads/{b_name}"])
+        if tip_proc.returncode != 0:
+            skipped.append({"id": it["id"], "category": "branch", "name": b_name, "reason": "already_gone"})
+            continue
+        live_tip = tip_proc.stdout.strip()
+        if live_tip != fp["tip_sha"]:
+            skipped.append({"id": it["id"], "category": "branch", "name": b_name, "reason": "drifted: tip SHA changed since scan"})
+            continue
+
+        flag = "-d" if fp["merged"] else "-D"
+        if not dry_run:
+            del_proc = run_git(repo, ["branch", flag, b_name])
+            if del_proc.returncode != 0:
+                failed.append({"id": it["id"], "category": "branch", "name": b_name, "error": del_proc.stderr.strip()})
+                continue
+        recovery["branches"].append(f"git branch {b_name} {live_tip}")
+        cleaned.append(
+            {
+                "id": it["id"],
+                "category": "branch",
+                "name": b_name,
+                "tip_sha": live_tip,
+                "size_bytes": 0,
+                "action": f"would_delete ({flag})" if dry_run else f"deleted ({flag})",
+            }
+        )
+
+    # Phase 3: Stashes (dynamically re-resolved by OID AFTER Phase 1 backup stashes,
+    # dropped strictly in descending live index order!)
+    if selected_stashes:
+        live_stashes = list_stashes_live(repo)
+        live_by_oid: Dict[str, List[Dict[str, Any]]] = {}
+        for st in live_stashes:
+            live_by_oid.setdefault(st["oid"], []).append(st)
+
+        resolved_stashes: List[Tuple[int, Dict[str, Any], str]] = []
+        for it in selected_stashes:
+            oid = it["fingerprint"]["oid"]
+            if oid in protected_stash_oids:
+                skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": "protected: backup stash created in this run"})
+                continue
+            matches = live_by_oid.get(oid)
+            if not matches:
+                skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": "already_gone"})
+                continue
+            # Pop the highest index match if duplicate OIDs ever existed.
+            live_entry = matches.pop()
+            resolved_stashes.append((live_entry["index"], it, oid))
+
+        # Descending live index order prevents index shifting during drops!
+        resolved_stashes.sort(key=lambda t: t[0], reverse=True)
+        for live_idx, it, oid in resolved_stashes:
+            sel = f"stash@{{{live_idx}}}"
+            if not dry_run:
+                drop_proc = run_git(repo, ["stash", "drop", sel])
+                if drop_proc.returncode != 0:
+                    failed.append({"id": it["id"], "category": "stash", "name": sel, "oid": oid, "error": drop_proc.stderr.strip()})
+                    continue
+            recovery["stashes"].append(f"git stash apply {oid}")
+            cleaned.append(
+                {
+                    "id": it["id"],
+                    "category": "stash",
+                    "name": sel,
+                    "oid": oid,
+                    "size_bytes": 0,
+                    "action": "would_drop" if dry_run else "dropped",
+                }
+            )
+
+    # Phase 4: Scratch / Temp files (skip any inside removed worktrees)
+    for it in selected_files:
+        fp = it["fingerprint"]
+        wt_path = fp["worktree_path"]
+        if wt_path in removed_worktree_paths:
+            skipped.append({"id": it["id"], "category": it["category"], "name": it["name"], "path": it["path"], "reason": "covered_by_removed_worktree"})
+            continue
+        ok, reason = verify_file_live(ctx, it)
+        if not ok:
+            skipped.append({"id": it["id"], "category": it["category"], "name": it["name"], "path": it["path"], "reason": reason})
+            continue
+        try:
+            rec = move_to_trash_or_fallback(
+                it["path"],
+                rel_hint=f"files/{fp['relpath']}",
+                repo_slug=repo_slug,
+                run_ts=run_ts,
+                trash_mode=trash_mode,
+                fallback_dir=fallback_dir,
+                dry_run=dry_run,
+            )
+            recovery["trashed_files"].append(rec)
+            cleaned.append(
+                {
+                    "id": it["id"],
+                    "category": it["category"],
+                    "name": it["name"],
+                    "path": it["path"],
+                    "size_bytes": it["size_bytes"],
+                    "action": "would_trash" if dry_run else "trashed",
+                }
+            )
+        except Exception as exc:
+            failed.append({"id": it["id"], "category": it["category"], "name": it["name"], "path": it["path"], "error": str(exc)})
+
+    cleaned_ids = {c["id"] for c in cleaned}
+    retained_yellow = [
+        {"id": it["id"], "category": it["category"], "name": it["name"], "path": it["path"]}
+        for it in snap.get("items", [])
+        if it["zone"] == "yellow" and it["id"] not in cleaned_ids
+    ]
+
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "dry_run": dry_run,
+        "snapshot_path": snapshot_path,
+        "summary": {
+            "requested": len(selected_ids),
+            "cleaned": len(cleaned),
+            "skipped": len(skipped),
+            "failed": len(failed),
+            "freed_bytes": sum(c.get("size_bytes", 0) for c in cleaned),
+        },
+        "cleaned": cleaned,
+        "skipped": skipped,
+        "failed": failed,
+        "retained_yellow": retained_yellow,
+        "recovery": recovery,
+    }
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="repo_clean.py",
+        description="Deterministic scanner and safe cleaner for repo-clean.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_scan = sub.add_parser("scan", help="Read-only offline scan emitting JSON and writing an OS temp snapshot.")
+    p_scan.add_argument("--repo", default=".", help="Path inside target Git repository (default: .)")
+    p_scan.add_argument("--scope", choices=("all", "git"), default="all", help="Scan scope: all (4 categories) or git (worktrees + branches)")
+    p_scan.add_argument("--idle-seconds", type=int, default=DEFAULT_IDLE_SECONDS, help="Idle threshold in seconds (default: 600)")
+    p_scan.add_argument("--max-scratch-previews", type=int, default=DEFAULT_MAX_SCRATCH_PREVIEWS)
+    p_scan.add_argument("--max-preview-lines", type=int, default=DEFAULT_MAX_PREVIEW_LINES)
+    p_scan.add_argument("--max-preview-bytes", type=int, default=DEFAULT_MAX_PREVIEW_BYTES)
+    p_scan.add_argument("--snapshot-out", default=None, help="Optional explicit snapshot output path")
+
+    p_clean = sub.add_parser("clean", help="Safely clean confirmed IDs from a scan snapshot.")
+    p_clean.add_argument("--snapshot", required=True, help="Snapshot JSON path emitted by scan")
+    p_clean.add_argument("--ids", required=True, help="Comma-separated candidate IDs to clean (e.g. 1,2,4)")
+    p_clean.add_argument("--dry-run", action="store_true", help="Verify fingerprints and preview actions without mutating anything")
+    p_clean.add_argument(
+        "--trash-mode",
+        choices=("auto", "fallback"),
+        default=os.environ.get("REPO_CLEAN_TRASH_MODE", "auto"),
+        help="OS Trash mode: auto (default) or fallback (out-of-repo backup dir)",
+    )
+    p_clean.add_argument(
+        "--fallback-dir",
+        default=os.environ.get("REPO_CLEAN_FALLBACK_DIR"),
+        help="Optional explicit backup directory when OS Trash is unavailable or --trash-mode=fallback",
+    )
+    return parser
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        if args.command == "scan":
+            res = build_scan_result(
+                repo_arg=args.repo,
+                scope=args.scope,
+                idle_seconds=args.idle_seconds,
+                max_scratch_previews=args.max_scratch_previews,
+                max_preview_lines=args.max_preview_lines,
+                max_preview_bytes=args.max_preview_bytes,
+                snapshot_out=args.snapshot_out,
+            )
+        elif args.command == "clean":
+            res = execute_clean(
+                snapshot_path=args.snapshot,
+                ids_csv=args.ids,
+                dry_run=args.dry_run,
+                trash_mode=args.trash_mode,
+                fallback_dir=args.fallback_dir,
+            )
+        else:
+            parser.error(f"Unknown command: {args.command}")
+            return 2
+    except RepoCleanError as exc:
+        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        return 1
+
+    print(json.dumps(res, ensure_ascii=False, indent=2))
+    if args.command == "clean" and res["summary"]["failed"] > 0:
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

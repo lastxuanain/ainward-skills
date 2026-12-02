@@ -26,7 +26,7 @@ flowchart LR
 | **[work-report](skills/work-report/README.md)** | Delivers a single-screen functional walkthrough of completed changes with clickable file-line links, candid `⚠️` shortcuts/assumptions, and real verification status. | `/work-report`, `"work report"`, `"walk me through the changes"`, `"brief me on the changes"`, `"向我汇报"` | [Docs →](skills/work-report/README.md) |
 | **[agent-review](skills/agent-review/README.md)** | Dispatches an unbiased read-only subagent across upstream callers, downstream side effects, and shared peers (`"fix A, break B"`), finishing in 3 lines on `Pass` or offering a 1-click `P0/P1` fix loop. | `/agent-review`, `"agent review"`, `"independent review"`, `"review my changes"`, `"审查一下"`, `"独立审查"` | [Docs →](skills/agent-review/README.md) |
 | **[code-sync](skills/code-sync/README.md)** | Ports scoped changes across branches by engineering intent with bidirectional parallel isolation, adapting to target architecture in an isolated `worktree` when needed. | `/code-sync`, `"code sync"`, `"sync to branch"`, `"port changes to"`, `"semantic merge"`, `"代码同步"` | [Docs →](skills/code-sync/README.md) |
-| **[repo-clean](skills/repo-clean/README.md)** | Scans repo and linked `worktree` checkouts offline—separating 100% deterministic `🟢` cleanups from AI-digested 1-line `🟡` calls, backed by OS Trash and Commit SHA recovery. | `/repo-clean`, `"repo clean"`, `"clean workspace"`, `"cleanup leftovers"`, `"清理仓库"`, `"清理工作区"` | [Docs →](skills/repo-clean/README.md) |
+| **[repo-clean](skills/repo-clean/README.md)** | Script-backed offline cleanup across repo and linked `worktree` checkouts—running deterministic SHA-256 `.env` checks, idle-time math, and TOCTOU-verified deletions via Python 3 while pre-bundling bounded previews for 1-line `🟡` AI calls, backed by OS Trash / out-of-repo backup and Commit SHA recovery. | `/repo-clean`, `"repo clean"`, `"clean workspace"`, `"cleanup leftovers"`, `"清理仓库"`, `"清理工作区"` | [Docs →](skills/repo-clean/README.md) |
 
 ## Optional Domain Craft Spec (Auto-Triggered on UI Build/Refactor)
 
@@ -75,11 +75,13 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ainward-skills/
 ├── scripts/
 │   └── link.sh             # Multi-agent symlink sync, filtering & stale-link cleanup
-└── skills/
-    └── <skill-name>/
-        ├── SKILL.md        # Concise single-file agent instructions
-        ├── README.md       # English guide
-        └── README.zh-CN.md # Chinese guide
+├── skills/
+│   └── <skill-name>/
+│       ├── SKILL.md        # Concise core agent instructions
+│       ├── scripts/        # Optional zero-dep deterministic helper scripts (e.g. repo-clean)
+│       ├── README.md       # English guide
+│       └── README.zh-CN.md # Chinese guide
+└── tests/                  # Automated regression tests for skill scripts
 ```
 
 Issues and PRs are welcome at [GitHub Issues](https://github.com/lastxuanain/ainward-skills/issues). Released under the **[MIT License](LICENSE)**.

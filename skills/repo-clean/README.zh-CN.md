@@ -2,26 +2,29 @@
 
 [English](README.md) | 简体中文
 
-> 面向 PR 合入与并发多 Agent 任务后的低心智负担清理流。纯本地只读盘点当前仓库及 `git worktree list` 关联目录，**将 100% 确定性安全项归入 `🟢` 一键清理，将 Squash 分支、未落盘 Stash 与 AI 推演草稿归入 `🟡` 并附上 1 句后台替读摘要与 `(推荐：删/留)`**，按安全依赖序执行并提供回收站与 Commit SHA 恢复回执。
+> 面向 PR 合入与并发多 Agent 任务后的确定性脚本化清理流（`v3.0.0`）。通过零第三方依赖的 Python 3 脚本（[`scripts/repo_clean.py`](scripts/repo_clean.py)）一次性完成离线只读扫描、`.env` SHA-256 哈希比对、静置时间判定与 TOCTOU 防漂移执行——**将 100% 确定性安全项归入 `🟢` 一键清理，为 `🟡` 模糊项预打包受限预览供 AI 给出 1 句摘要与 `(推荐：删/留)`**，统一走系统回收站或仓库外安全备份目录，并附 Commit SHA 恢复回执。
 
 ## 快速触发
 
 - **全量盘点清理**：`/repo-clean` 或 `"清理仓库"`、`"清理工作区"`、`"清理中间产物"`、`"repo clean"`、`"clean workspace"`、`"cleanup leftovers"`
-- **按需定向扫描**：仅输入 `"清理 worktree"` 或要求清理分支时，自动收敛扫描范围至 `worktree + 本地分支`，跳过无关文件读取。
+- **按需定向扫描**：仅要求清理 worktree 或分支（如 `"清理 worktree"`）时自动切换 `--scope git`，仅扫描 `worktree + 本地分支`。
+- **运行前提**：需本机具备 `python3`（仅使用标准库，零外部依赖）；缺少 `python3` 时明确报错中止，绝不退回 AI 临场拼凑删除命令。
 
 ## 工作方式
 
 ```mermaid
 flowchart LR
-    A["1. 离线只读扫描（仓库 + 关联 Worktree）"] --> B["2. 确定性 🟢 分流 + 模糊项 🟡 AI 替读摘要"]
+    A["1. repo_clean.py scan（离线只读 + 临时快照）"] --> B["2. 确定性 🟢 分流 + 🟡 预打包摘要给 AI 判读"]
     B --> C["3. 双区极简清单 + 单步决策卡"]
-    C -- "确认清理" --> D["4. 依赖序可逆清理（回收站 + SHA 恢复回执）"]
+    C -- "确认清理" --> D["4. repo_clean.py clean（TOCTOU 复验 + 回收站/备份 + SHA 回执）"]
     C -- "fetch --prune 后重扫" --> A
 ```
 
-- **严守仓库边界与硬保护底线**：仅覆盖当前仓库与 `git worktree list` 关联检出；无条件保护当前活跃/锁定 worktree、`main`/`master`/`develop`/`release/*`、远端 `origin` 分支、所有 Git 已跟踪文件、`.env*`、主工作区构建依赖缓存及 `CLAUDE.md` / `AGENTS.md` / `GEMINI.md` 等持久化规则配置。
-- **P0 确定性安全分流（拒绝误删风险）**：`🟢` 严格限定为 100% 零歧义项（失效/已合入、无非缓存类忽略文件且按 reflog/提交时间/index 修改时间静置 `>10 分钟` 的 worktree、`git branch --merged` / `git cherry` 全等效分支、完全重复 Stash、`*.orig`/`*.tmp` 等纯残留）；凡需语义判断的 Squash/移植分支与窄匹配 AI 推演稿（`PLAN*`、`ANALYSIS*`、`docs/plans/` 等，不碰 `SPEC*`/`DESIGN*`/`TODO*`）一律留在 `🟡` 由 AI 替读给出 1 句结论与删留建议；尚未提交过（指向 base 或只有创建记录）的分支多半属于并行任务，同样归入 `🟡`。
-- **依赖序可逆执行**：严格按 `Worktree → 本地分支 → Stash（倒序防偏移）→ 临时推演文件` 执行；删除 worktree 前先把脏改动备份为 stash、把 `.env` 等被忽略的本地配置移入回收站（否则 `git worktree remove` 会静默删除），未跟踪 `.md` 推演稿优先移入系统回收站，删除的分支、Stash 与 worktree 备份均在回执附上 `git branch` / `git stash apply` 恢复 SHA（绝不自动执行 `git gc --prune=now`）。
+- **硬保护底线（`scan` 与 `clean` 双重强制）**：仅覆盖当前仓库与 `git worktree list` 关联检出；无条件保护当前活跃、主工作区与 `locked` worktree、`main`/`master`/`develop`/`dev`/`release/*`、远端 `origin` 分支、所有 Git 已跟踪文件、保留工作区内的 `.env*`、构建依赖缓存、`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursor/rules/**`/`.claude/skills/**`/`.agents/**` 等持久配置及 `SPEC*`/`DESIGN*`/`TODO*`/`NOTES*` 通用文档。
+- **确定性 `🟢` 与 AI 判读 `🟡` 严格分流**：
+  - **Worktree `.env`/忽略文件哈希比对**：展开非缓存类忽略文件（含嵌套目录）并与主仓/当前保留 worktree 逐文件比对 SHA-256——字节完全一致的副本允许留在 `🟢` 直接清理（报告注明一致副本，不污染回收站），凡独占或内容有差异的文件归入 `🟡` 并在删前移入回收站/备份目录。
+  - **严格 Stash 与空闲判定**：只读扫描全程启用 `git --no-optional-locks`（不触碰 `.git/index` 修改时间，不干扰并行会话锁），校验 reflog/提交/index/文件 mtime 全部静置 `>10 分钟`；Stash 仅在为空或所有改动文件（含 `stash@{n}^3` 未跟踪树）与 `<base_branch>`/`HEAD` 的 Git blob OID 完全一致时才进 `🟢`；未提交过的并行分支、`*.swp` 与窄匹配 AI 草稿（`PLAN*`、`docs/plans/`、`.claude/plans/` 等，并自动去重已注册的 Git worktree）全部留在 `🟡`。
+- **防并发漂移执行与全量可恢复**：`clean --snapshot <tmp> --ids <csv>` 在执行前实时复验每项 SHA/OID/mtime/哈希——扫描后被并行会话改动的项自动跳过（`drifted`）；严格按 `Worktree（脏态先备份为受保护 stash + 独占忽略文件抢救）→ 本地分支 → Stash（按 OID 动态定位降序删除，免疫索引偏移）→ 临时/草稿文件` 执行且永不使用 `--force`；所有待删文件统一走系统回收站（`trash`/`gio trash`/`trash-put`），无回收站环境自动退回 `~/.local/share/repo-clean-trash/<repo>/<ts>/`，并输出可复制的 `git branch` / `git stash apply` 恢复回执（绝不运行 `git gc --prune=now`）。
 
 ## 安装
 

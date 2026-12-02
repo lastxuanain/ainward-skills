@@ -26,7 +26,7 @@ flowchart LR
 | **[work-report](skills/work-report/README.zh-CN.md)** | 改完代码后一屏按功能模块讲清改了什么（附可点击文件行号链接），主动用 `⚠️` 坦白临时变通与隐式假设，如实汇报验证结果。 | `/work-report`、`"向我汇报"`、`"工作汇报"`、`"汇报一下这次改动"` | [详情 →](skills/work-report/README.zh-CN.md) |
 | **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错，`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |
 | **[code-sync](skills/code-sync/README.zh-CN.md)** | 严格隔离并行会话范围，按工程意图向目标分支最新架构重适配并跑靶向验证（未挂载目标分支时自动建隔离 `worktree` 不打断当前开发）。 | `/code-sync`、`"代码同步"`、`"同步到分支"`、`"把改动同步到"` | [详情 →](skills/code-sync/README.zh-CN.md) |
-| **[repo-clean](skills/repo-clean/README.zh-CN.md)** | 离线扫描仓库与关联 `worktree`，100% 确定性安全项归入 `🟢` 一键清理，模糊 Squash 分支与推演稿由 AI 替读生成 `🟡` 1 句建议，附回收站与 SHA 恢复兜底。 | `/repo-clean`、`"清理仓库"`、`"清理工作区"`、`"清理 worktree"`、`"清理中间产物"` | [详情 →](skills/repo-clean/README.zh-CN.md) |
+| **[repo-clean](skills/repo-clean/README.zh-CN.md)** | 脚本驱动的仓库与关联 `worktree` 清理流：用零依赖 Python 3 脚本确定性完成扫描、`.env` SHA-256 比对、静置校验与 TOCTOU 防漂移执行，`🟢` 一键安全清理、`🟡` 预打包摘要给 AI 判读，附回收站/仓库外备份与 SHA 恢复回执。 | `/repo-clean`、`"清理仓库"`、`"清理工作区"`、`"清理 worktree"`、`"清理中间产物"` | [详情 →](skills/repo-clean/README.zh-CN.md) |
 
 ## 可选领域工程规范（按前端任务自动生效）
 
@@ -75,11 +75,13 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ainward-skills/
 ├── scripts/
 │   └── link.sh             # 多 Agent 软链接同步、子集筛选与失效链接清理脚本
-└── skills/
-    └── <skill-name>/
-        ├── SKILL.md        # Agent 读取的单文件精炼核心指令
-        ├── README.md       # 英文说明
-        └── README.zh-CN.md # 中文说明
+├── skills/
+│   └── <skill-name>/
+│       ├── SKILL.md        # Agent 读取的精炼核心指令
+│       ├── scripts/        # 可选零依赖确定性辅助脚本（如 repo-clean）
+│       ├── README.md       # 英文说明
+│       └── README.zh-CN.md # 中文说明
+└── tests/                  # Skill 辅助脚本自动化回归测试
 ```
 
 欢迎通过 [Issues](https://github.com/lastxuanain/ainward-skills/issues) 或 PR 交流共建。本项目遵循 **[MIT 许可证](LICENSE)** 发布。
