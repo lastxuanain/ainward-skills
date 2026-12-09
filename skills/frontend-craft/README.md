@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> A self-contained, single-file frontend design and engineering guardrail skill (`v2.1.0`) for AI coding agents. Scales upfront repository reconnaissance to task size, adapts layout density across **B2B admin ledgers, `100dvh` SaaS workbenches, and brand/consumer surfaces**, eliminates unmistakable **"AI-slop" aesthetics**, and enforces **5-state async completeness**, **CJK IME-safe forms**, clean **React / Vue / Svelte state boundaries**, and a modern **native HTML/CSS baseline**—with zero external files or network overhead.
+> A self-contained, single-file product-UI craft and engineering guardrail skill (`v2.2.0`) for AI coding agents. Scales upfront repository reconnaissance to task size, adapts layout density across **B2B admin ledgers, `100dvh` SaaS workbenches, and brand/consumer surfaces**, eliminates unmistakable **"AI-slop" aesthetics**, and enforces **5-state async completeness**, **CJK IME-safe forms**, and clean **React / Vue / Svelte state boundaries**—deferring raw web-platform API lookups to official skills like `modern-web-guidance` when installed.
 
 ## Trigger & Scope Boundary
 
@@ -17,7 +17,7 @@ English | [简体中文](README.zh-CN.md)
 flowchart LR
     A["1. Proportional Recon (In-File vs Repo Tokens + Shell + Shared UI + 1 Sibling)"] --> B["2. Density & Composite Contracts (B2B / 100dvh Workbench / Brand)"]
     B --> C["3. Tokens & Anti-AI-Slop Discipline"]
-    C --> D["4. 5-State UX, CJK Forms & Native Baseline"]
+    C --> D["4. 5-State UX, CJK Forms & Framework State Boundaries"]
 ```
 
 ### Core Guardrails at a Glance
@@ -25,12 +25,12 @@ flowchart LR
 - **Proportional Parity & Composite Contracts**: Reuses/extends existing `PageShell`, `DataTable` (`—` muted empty cells, right-aligned `tabular-nums` numbers/timestamps, sticky right actions folding `> 3` into `⋯`), `Dialog` (`≤ 5` fields) vs `Drawer` (`> 5` fields/previews), and centralized `StatusBadge` maps; caps single-column forms at `640px–800px`, keeps B2B tables above the fold, and bounds asymmetric CSS Grids with `minmax(0, ...)`.
 - **3-Tier Tokens & Anti-AI-Slop**: Enforces `Primitive -> Semantic -> Component` tokens + `@layer` (`90 / 8 / 2` single-neutral ratio); bans purple-pink neon gradients, glowing/nested cards, `> 1` status pill per row, magic hex/px literals, and Emoji UI icons.
 - **5-State Async UX & CJK Forms**: Requires `Loading` (skeleton/`keepPreviousData`, no full-screen filter spinners), split `Empty` (`first-use CTA` vs `Clear Filters`), inline `Error` + `Retry` (never `catch -> return []`), `Overflow` (`min-w-0` + `truncate`), and `Pending` locks; enforces blur-delayed validation (`:user-invalid`), React/DOM CJK IME Enter guard (`(e.nativeEvent?.isComposing ?? e.isComposing) || e.keyCode === 229`), dirty-form leave protection, and `<button type="button">` / `<a href>` + `aria-label` semantics.
-- **Clean State & Modern Native Baseline**: Enforces one-way `pages -> features -> ui` layers, URL-synced filters/tabs/pagination, synchronous derived state (banning `useEffect` -> `setState` mirrors), imperative `<dialog>` `ref.showModal()`/`close()` (never `<dialog open={isOpen}>`), `@container`, `100dvh`, `:has()`, `field-sizing: content`, `color-mix(in oklab)`, CLS-safe media `aspect-ratio`, and `prefers-reduced-motion`.
+- **Framework State Boundaries & Platform Delegation**: Enforces one-way `pages -> features -> ui` layers, server-cache vs. client-store separation, URL-synced filters/tabs/pagination, synchronous derived state (banning `useEffect` -> `setState` mirrors), and `AbortSignal` race guards; defers evolving HTML/CSS/DOM API details and browser fallbacks to installed web-platform skills (e.g. `modern-web-guidance`) while keeping a minimal offline native-primitive fallback (`<dialog>.showModal()`, `popover`, `@container`, `prefers-reduced-motion`).
 
 ## Installation
 
 ```bash
-npx skills add lastxuanain/ainward-skills
+npx skills add lastxuanain/ainward-skills --skill frontend-craft -g
 # Or clone and symlink locally (pass --exclude frontend-craft on backend-only setups):
 ../../scripts/link.sh
 ```

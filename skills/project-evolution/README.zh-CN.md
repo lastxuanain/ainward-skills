@@ -29,4 +29,4 @@
 
 ## 安装
 
-使用 `npx skills add lastxuanain/ainward-skills`，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)（详见[主仓库文档](../../README.zh-CN.md)）。
+使用 `npx skills add lastxuanain/ainward-skills --skill project-evolution -g` 全局安装，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)（详见[主仓库文档](../../README.zh-CN.md)）。

@@ -34,7 +34,7 @@ flowchart LR
 
 ## Installation
 
-Install via `npx skills add lastxuanain/ainward-skills`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh):
+Install globally via `npx skills add lastxuanain/ainward-skills --skill agent-review -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh):
 
 ```bash
 ./scripts/link.sh

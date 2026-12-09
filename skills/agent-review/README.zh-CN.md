@@ -34,7 +34,7 @@ flowchart LR
 
 ## 安装
 
-使用 `npx skills add lastxuanain/ainward-skills`，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)：
+使用 `npx skills add lastxuanain/ainward-skills --skill agent-review -g` 全局安装，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)：
 
 ```bash
 ./scripts/link.sh

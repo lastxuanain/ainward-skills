@@ -16,7 +16,8 @@ usage() {
   cat <<'EOF'
 Usage: ./scripts/link.sh [options]
 
-  --targets <csv>   Target tools (antigravity,claude,codex,opencode,cursor) or custom paths
+  --targets <csv>   Target tools (antigravity,claude,codex,opencode,cursor),
+                    explicit alias 'agents' (~/.agents/skills), or custom paths
   --skills <csv>    Skill names to include (default: all under skills/)
   --exclude <csv>   Skill names to skip (e.g. frontend-craft)
   --prune           Remove excluded repo symlinks (broken repo symlinks are always cleaned)
@@ -38,6 +39,7 @@ target_dir_for() {
     codex)       printf '%s/.codex/skills' "$HOME" ;;
     opencode)    printf '%s/.config/opencode/skills' "$HOME" ;;
     cursor)      printf '%s/.cursor/skills' "$HOME" ;;
+    agents)      printf '%s/.agents/skills' "$HOME" ;;
     "~")         printf '%s' "$HOME" ;;
     "~/"*)       printf '%s/%s' "$HOME" "${1#~/}" ;;
     /*)          printf '%s' "$1" ;;

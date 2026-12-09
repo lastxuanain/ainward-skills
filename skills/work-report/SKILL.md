@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.2.0"
+  version: "2.2.1"
 ---
 
 # Work Report (改动交底与走读)
@@ -30,13 +30,9 @@ question cards.
 
 ## Host adaptation
 
-- Code links follow the host's own convention first (e.g. relative
-  `[orderService.ts](src/order/orderService.ts:42)` in Claude Code); otherwise
-  `[orderService.ts](file:///abs/path/orderService.ts#L42-L58)`, falling back
-  to plain `path/orderService.ts:42-58`. Use basenames as link text; no raw
-  full-path walls or class/symbol inventories.
-- Template labels below are written in Chinese for brevity; translate them into
-  the user's language when replying in another language.
+- File links follow the host's own convention (basename as link text; no raw
+  full-path walls or class/symbol inventories). Translate Chinese template
+  labels below into the user's language.
 
 ## Workflow
 
@@ -47,8 +43,9 @@ question cards.
    - Session-anchored changes: files created, modified, or deleted in this
      conversation (ignore unrelated dirty files from parallel work, adding at
      most a 1-line exclusion note).
-   - Workspace / HEAD fallback: uncommitted diffs (`git status` / `git diff`),
-     falling back to `git show --stat HEAD` and `git show HEAD` when clean.
+   - Workspace / HEAD fallback: uncommitted diffs (`git --no-optional-locks status`
+     / `git --no-optional-locks diff`), falling back to `git show --stat HEAD`
+     and `git show HEAD` when clean.
 2. Group cohesively (`#1..#N`):
    - Group by feature or module boundary (core logic first, supporting
      wiring/types/config/tests after)—never mechanically file by file.

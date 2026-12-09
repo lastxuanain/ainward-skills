@@ -25,23 +25,28 @@ flowchart LR
 | **[plan-review](skills/plan-review/README.zh-CN.md)** | 动笔前先读源码，用 2–3 句大白话还原真实痛点与目标（破除 XY 问题、带代码定位纠偏），仅对真分歧提问，交付自包含完整执行计划（全量文件与契约清单、有序步骤 `1..N`、可执行验收方案）。 | `/plan-review`、`"方案评审"`、`"需求纠偏"`、`"对齐需求"`、`"复述需求"`、`"in-your-own-words"` | [详情 →](skills/plan-review/README.zh-CN.md) |
 | **[work-report](skills/work-report/README.zh-CN.md)** | 改完代码后一屏按功能模块讲清改了什么（附可点击文件行号链接），主动用 `⚠️` 坦白临时变通与隐式假设，如实汇报验证结果。 | `/work-report`、`"向我汇报"`、`"工作汇报"`、`"汇报一下这次改动"` | [详情 →](skills/work-report/README.zh-CN.md) |
 | **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错，`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |
-| **[code-sync](skills/code-sync/README.zh-CN.md)** | 严格隔离并行会话范围，按工程意图向目标分支最新架构重适配并跑靶向验证（未挂载目标分支时自动建隔离 `worktree` 不打断当前开发）。 | `/code-sync`、`"代码同步"`、`"同步到分支"`、`"把改动同步到"` | [详情 →](skills/code-sync/README.zh-CN.md) |
+| **[code-sync](skills/code-sync/README.zh-CN.md)** | 脚本驱动的跨分支语义移植：由零依赖 Python 3 脚本确定性完成 `--no-optional-locks` 探测、安全快进/隔离 `worktree` 准备与白名单提交，AI 专注工程意图提炼与目标架构原生适配。 | `/code-sync`、`"代码同步"`、`"同步到分支"`、`"把改动同步到"` | [详情 →](skills/code-sync/README.zh-CN.md) |
 | **[repo-clean](skills/repo-clean/README.zh-CN.md)** | 脚本驱动的仓库与关联 `worktree` 清理流：用零依赖 Python 3 脚本确定性完成扫描、`.env` SHA-256 比对、静置校验与 TOCTOU 防漂移执行，`🟢` 一键安全清理、`🟡` 预打包摘要给 AI 判读，附回收站/仓库外备份与 SHA 恢复回执。 | `/repo-clean`、`"清理仓库"`、`"清理工作区"`、`"清理 worktree"`、`"清理中间产物"` | [详情 →](skills/repo-clean/README.zh-CN.md) |
 
 ## 可选领域工程规范（按前端任务自动生效）
 
 | Skill | 一句话定位 | 触发方式 | 文档 |
 |-------|------------|----------|------|
-| **[frontend-craft](skills/frontend-craft/README.zh-CN.md)** | 单文件零额外加载的前端视觉、跨页一致性与状态规范：按改动粒度自适应侦察，锁死三级 Token、表格/弹窗契约、五态完整度与中文输入法防误触，根除 AI 塑料感。 | 新建/重构前端组件与页面自动生效，或 `/frontend-craft`、`"前端规范"`、`"UI 规范"`、`"去 AI 味"` | [详情 →](skills/frontend-craft/README.zh-CN.md) |
+| **[frontend-craft](skills/frontend-craft/README.zh-CN.md)** | 单文件零额外加载的产品 UI 工艺、跨页一致性与状态规范：按改动粒度自适应侦察，锁死三级 Token、表格/弹窗契约、五态完整度、中文输入法防误触与框架状态边界，根除 AI 塑料感（底层原生 Web API 检索交由官方 `modern-web-guidance` 等技能互补）。 | 新建/重构前端组件与页面自动生效，或 `/frontend-craft`、`"前端规范"`、`"UI 规范"`、`"去 AI 味"` | [详情 →](skills/frontend-craft/README.zh-CN.md) |
 
 ---
 
 ## 快速安装
 
-### 方式一：使用 `npx skills`
+### 方式一：使用 `npx skills` 全局安装
 
 ```bash
-npx skills add lastxuanain/ainward-skills
+# 全局安装全套技能到已配置的 Agent（省略 -g 则仅安装到当前项目目录）
+npx skills add lastxuanain/ainward-skills -g
+
+# 或按需全局选装（如纯后端环境跳过自动触发的 frontend-craft）
+npx skills add lastxuanain/ainward-skills --skill plan-review --skill agent-review --skill code-sync --skill repo-clean -g
+
 npx skills update   # 后续同步更新
 ```
 
@@ -78,10 +83,10 @@ ainward-skills/
 ├── skills/
 │   └── <skill-name>/
 │       ├── SKILL.md        # Agent 读取的精炼核心指令
-│       ├── scripts/        # 可选零依赖确定性辅助脚本（如 repo-clean）
+│       ├── scripts/        # 可选零依赖确定性辅助脚本（repo-clean、code-sync）
 │       ├── README.md       # 英文说明
 │       └── README.zh-CN.md # 中文说明
-└── tests/                  # Skill 辅助脚本自动化回归测试
+└── tests/                  # 脚本、link.sh、Skill 规范自动化校验与冒烟清单
 ```
 
 欢迎通过 [Issues](https://github.com/lastxuanain/ainward-skills/issues) 或 PR 交流共建。本项目遵循 **[MIT 许可证](LICENSE)** 发布。

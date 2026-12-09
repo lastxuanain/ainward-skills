@@ -29,4 +29,4 @@ Built on **minimal necessary constraints**—anchoring stance, judgment, and aut
 
 ## Installation
 
-Install via `npx skills add lastxuanain/ainward-skills`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (see the [root README](../../README.md)).
+Install globally via `npx skills add lastxuanain/ainward-skills --skill project-evolution -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (see the [root README](../../README.md)).

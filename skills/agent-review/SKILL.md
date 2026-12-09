@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.1.0"
+  version: "2.2.0"
 ---
 
 # Agent Review (全链路独立代码审查)
@@ -27,41 +27,39 @@ confirmed defects in plain language with clickable code links.
 
 ## Host adaptation
 
-- `ask_question` below means the host's single-choice question tool
-  (`AskUserQuestion` in Claude Code, `ask_question` in Antigravity). Without
-  one, print the options as a numbered list and wait for a reply. Never add a
-  manual "Other" option when the host adds one natively.
-- Code links follow the host's own convention first (e.g. relative
-  `[orderService.ts](src/order/orderService.ts:42)` in Claude Code); otherwise
-  `[orderService.ts](file:///abs/path/orderService.ts#L42-L58)`, falling back
-  to plain `path/orderService.ts:42-58`. Use basenames as link text; no raw
-  full-path walls.
-- Template labels below are written in Chinese for brevity; translate them into
-  the requested output language.
+- `ask_question` means the host's single-choice question tool (`AskUserQuestion`
+  in Claude Code, `ask_question` in Antigravity); without one, print a numbered
+  list and wait. Never add a manual "Other" option when the host provides one.
+- File links follow the host's own convention (basename as link text; no raw
+  full-path walls). Translate Chinese template labels below into the requested
+  output language.
 
 ## Part 1: Main-Session Dispatch & Delivery
 
 ### 1. Spawn an Isolated Reviewer Subagent
 
-Prefer an agent type that has no file-edit tools, so read-only is enforced by
-the host rather than by the prompt alone.
+Prefer an agent type with no file-edit tools so read-only is host-enforced when
+possible; where shell reads require write-enabled tooling, enforce read-only via
+Part 2 plus `git status` before/after checks.
 
 - **Antigravity**: if subagent `"agent-review"` is not yet defined in this
   conversation, call `define_subagent` with `Name: "agent-review"`,
   `Description: "Independent read-only full-chain code and regression reviewer"`,
   `EnableWriteTools: true` *(required because `EnableWriteTools: false` strips
-  `run_command`, breaking read-only `git diff`/`git status`/`rg`; every file or
-  repo mutation remains prohibited by Part 2)*, `EnableSubagentTools: false`,
-  and `SystemPrompt` set to Part 2. Invoke `invoke_subagent` leaving
-  `Workspace` unset / `"inherit"` so any sibling `<Target Workspace>` worktree
-  stays readable via `read_file` and `git -C <Target Workspace>`.
+  `run_command`, breaking read-only `git diff`/`git status`/`rg`; note this is
+  prompt-enforced read-only + Part 2's `git status` before/after check, not
+  host-enforced)*, `EnableSubagentTools: false`, and `SystemPrompt` set to Part
+  2. Invoke `invoke_subagent` leaving `Workspace` unset / `"inherit"` so any
+  sibling `<Target Workspace>` worktree stays readable via `read_file` and
+  `git -C <Target Workspace>`.
 - **Claude Code**: spawn via the `Agent` tool, passing the Dispatch Packet and
   Part 2. Pick, in order: a user-defined reviewer agent whose `tools` exclude
   Edit/Write; the built-in read-only `Plan` type; otherwise the general-purpose
   agent.
-- **Codex / other subagent hosts**: spawn a fresh subagent (`Task` or
-  equivalent) with the Dispatch Packet and Part 2, choosing a read-only
-  sandbox or tool set when the host offers one.
+- **Codex / Cursor / OpenCode / other subagent hosts**: spawn a fresh subagent
+  (`Task` or host equivalent) with the Dispatch Packet and Part 2, selecting a
+  read-only sandbox/toolset when available; if the host exposes no subagent
+  spawning in the current mode, use the fallback below.
 - **Single-session fallback (no subagent tools)**: prepend
   `> [Single-Session Fallback] Auditing directly from raw diffs and call chains.`
   Discard prior-turn assumptions and execute Part 2 directly.
@@ -121,9 +119,10 @@ claims—**without modifying the repository**.
   3. Lateral shared peers: sibling features reusing the same helper,
      hook/store, component, schema, or config—catching `"fix A, break B"`
      (`修 A 坏 B`) regressions and omitted companion files (`疑似漏改关联文件`).
-- Allowed actions: file reads, codebase search (`rg`), read-only `git`
-  (`status`, `diff`, `show`, `log`, `blame`), and fast targeted checks
-  (`tsc --noEmit`, the affected unit tests, a linter without `--fix`).
+- Allowed actions: file reads, codebase search (`rg`), read-only `git
+  --no-optional-locks` (`status`, `diff`, `show`, `log`, `blame`), and fast
+  targeted checks (`tsc --noEmit`, the affected unit tests, a linter without
+  `--fix`).
   - Checks may write only to gitignored caches (`.pytest_cache/`, jest cache,
     `*.tsbuildinfo`, `coverage/`, `__pycache__/`). Never run anything that
     edits source, formats, updates snapshots, runs codegen, touches

@@ -1,14 +1,14 @@
 ---
 name: frontend-craft
 description: >-
-  Web UI consistency, anti-AI-slop, 5-state UX & CJK form rules when building,
-  rebuilding, or editing UI (NOT read-only reviews, git syncs, or non-UI
-  logic). Triggers: /frontend-craft, "frontend craft", "ui spec", "前端规范",
-  "UI 规范", "去 AI 味".
+  Product UI craft, cross-page consistency, anti-AI-slop, 5-state async UX, CJK
+  forms & framework state guardrails when building or editing UI (NOT reviews,
+  git syncs, or non-UI logic). Triggers: /frontend-craft, "frontend craft",
+  "ui spec", "前端规范", "UI 规范", "去 AI 味".
 license: MIT
 metadata:
   author: ainward
-  version: "2.1.0"
+  version: "2.2.0"
 ---
 
 # Frontend Craft
@@ -16,7 +16,7 @@ metadata:
 Build cohesive, production-grade web interfaces across React, Next.js, Vue, Nuxt,
 Svelte, Astro, and vanilla HTML/CSS/TypeScript—matching repository conventions,
 eliminating AI-slop visuals, and enforcing complete async UX states, CJK-safe
-forms, clean state boundaries, and modern native web primitives.
+forms, and clean component/state boundaries.
 
 ## 0. Precedence
 
@@ -121,7 +121,7 @@ backend/CLI/infra code, or build-only config edits. Scale recon to task scope:
   vs. `<a href>` (no `<div onClick>`); require `aria-label` on icon-only
   buttons.
 
-## 5. Component/State Boundaries & Native Baseline
+## 5. Component/State Boundaries & Platform Delegation
 
 - Boundaries & state: one-way `pages -> features -> ui` imports (~250-line
   split target on new/rebuilt components only); no stateful child components
@@ -132,12 +132,9 @@ backend/CLI/infra code, or build-only config edits. Scale recon to task scope:
   (`computed` / `$derived`, not `useEffect` / `watch` → `setState`
   mirroring); pass `AbortSignal` on filter races; no bare `any` (map raw DTOs at
   the API boundary).
-- Native baseline: a native `<dialog>` must use `ref.showModal()` /
-  `ref.close()` (never `<dialog open={isOpen}>`); prefer `popover` or headless
-  primitives over `z-index` / `body.style.overflow` hacks
-  (`scrollbar-gutter: stable`). Use `@container` on widgets, `100dvh` (+
-  `safe-area-inset-bottom`), `:has()`, `text-wrap: balance/pretty`, bounded
-  `field-sizing: content` as progressive enhancement, `color-mix(in oklab)`,
-  explicit media `aspect-ratio` (`fetchpriority="high"` hero, `loading="lazy"`
-  below the fold), and `150ms–250ms` `transform`/`opacity` transitions (no
-  `transition: all`) honoring `prefers-reduced-motion`.
+- Web-platform baseline boundary: defer raw HTML/CSS/DOM API details, browser
+  fallbacks, and CWV platform lookups to an installed web-platform skill (e.g.
+  `modern-web-guidance`) without duplicating them here. When offline or no such
+  skill is active, prefer native `<dialog>` via `ref.showModal()`/`close()`
+  (never `<dialog open={isOpen}>`), `popover`, `@container`, `100dvh`, and
+  `prefers-reduced-motion` over `z-index` or JS layout hacks.

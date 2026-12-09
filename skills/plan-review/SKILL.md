@@ -8,7 +8,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.2.0"
+  version: "2.2.1"
 ---
 
 # Plan Review (编码前本意对焦与完整执行方案收敛)
@@ -43,18 +43,12 @@ theater or prose fluff.
 
 ## Host adaptation
 
-- `ask_question` below means the host's single-choice question tool
-  (`AskUserQuestion` in Claude Code, `ask_question` in Antigravity). Without
-  one, print the options as a numbered list and wait for a reply. Never add a
-  manual "Other" option when the host adds one natively.
-- Code links follow the host's own convention first (e.g. relative
-  `[orderService.ts](src/order/orderService.ts:42)` in Claude Code); otherwise
-  `[orderService.ts](file:///abs/path/orderService.ts#L42-L58)`, falling back
-  to plain `path/orderService.ts:42-58`. Use basenames as link text; no raw
-  full-path walls or symbol dumps.
-- Section headings below are written in Chinese with English glosses; use the
-  user's language for headings and body alike. No hollow praise
-  (`"很好的想法"`).
+- `ask_question` means the host's single-choice question tool (`AskUserQuestion`
+  in Claude Code, `ask_question` in Antigravity); without one, print a numbered
+  list and wait. Never add a manual "Other" option when the host provides one.
+- File links follow the host's own convention (basename as link text; no raw
+  full-path walls or symbol dumps). Use the user's language for headings and
+  body alike; no hollow praise (`"很好的想法"`).
 
 ## Workflow
 
