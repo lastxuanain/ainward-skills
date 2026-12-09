@@ -5,9 +5,10 @@ description: >-
   and scratch files. Triggers: /repo-clean, "repo clean", "clean workspace",
   "cleanup leftovers", "清理仓库", "清理工作区", "清理 worktree", "清理中间产物".
 license: MIT
+compatibility: Requires git and python3 (3.8+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.0.0"
+  version: "3.1.0"
 ---
 
 # Repo Clean (低心智负担仓库与关联工作区清理)
@@ -65,11 +66,13 @@ items and clear user confirmation.
    - **Deterministic `🟢` vs. `🟡` split**: requires all idle signals
      `> 10 min`; compares worktree non-cache ignored files (e.g. `.env`) by
      SHA-256 against kept reference worktrees (byte-identical copies stay `🟢`,
-     unique/modified files route to `🟡` for Trash preservation); classifies
-     stashes as `🟢` only when empty or exact blob-OID matched (including
-     `stash@{n}^3`) on `<base_branch>` or `HEAD`; routes untouched branches,
-     `*.swp`, and AI scratch docs (`PLAN*`, `docs/plans/`, `.claude/plans/`,
-     etc., deduplicated against registered Git worktrees) to `🟡`.
+     unique/modified files or worktrees with initialized submodules route to
+     `🟡`); classifies stashes as `🟢` only when empty (including staged index
+     `stash@{n}^2`) or exact blob-OID matched across working tree, index
+     (`^2`), and untracked (`^3`) on `<base_branch>` or `HEAD`; routes
+     untouched branches, `*.swp`, and AI scratch docs (`PLAN*`, `docs/plans/`,
+     `.claude/plans/`, etc., deduplicated against registered Git worktrees) to
+     `🟡`.
 2. **Clean exit (`summary.total_candidates == 0`)**: confirm clean in 2 lines
    (mention optional `git fetch --prune` only if `repo.remotes` is non-empty;
    no question card).
@@ -111,13 +114,15 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
    ```bash
    python3 "<skill-dir>/scripts/repo_clean.py" clean --snapshot "<snapshot_path>" --ids "<comma-separated-ids>"
    ```
-   The script re-checks the protection floor and live TOCTOU fingerprints
-   (skipping any item modified by a parallel session since `scan`), backs up
-   dirty worktrees to a protected stash, moves unique ignored files and all
-   deleted files to OS Trash (or `~/.local/share/repo-clean-trash/<repo>/<ts>/`
-   when no OS Trash tool is available), resolves stashes dynamically by OID in
-   descending order, and executes strictly in `Worktrees → Branches → Stashes →
-   Scratch/Temp` order without `--force`.
+   The script re-checks the protection floor, live `<base_branch>` ancestry,
+   and TOCTOU fingerprints (skipping any item modified by a parallel session
+   since `scan` or blocked by submodules), stages copies of unique ignored
+   files and backs up dirty worktrees before removal (rolling back cleanly if
+   `git worktree remove` refuses), moves preserved/deleted files to OS Trash
+   (or `~/.local/share/repo-clean-trash/<repo>/<ts>/` when no OS Trash tool is
+   available), resolves stashes dynamically by OID in descending order, and
+   executes strictly in `Worktrees → Branches → Stashes → Scratch/Temp` order
+   without `--force`.
 2. **Receipt**: summarize `summary.cleaned` counts + freed space, report any
    `skipped` (e.g. `drifted`) or `failed` items transparently, list
    `retained_yellow` items, and print the copy-pasteable `recovery` block

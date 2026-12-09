@@ -673,6 +673,191 @@ class RepoCleanTestCase(unittest.TestCase):
         err = self.clean(res["snapshot_path"], [99999], expect_rc=1)
         self.assertIn("error", err)
 
+    def test_linked_worktree_deletes_merged_branch_and_base_reset_toctou(self) -> None:
+        # 1. Create active linked worktree branched off main BEFORE feat/merged lands
+        active_wt = self.tmp_root / "wt-lagging"
+        git(self.repo, "worktree", "add", "-b", "feat/lagging", str(active_wt), "main")
+        backdate_branch_reflog(self.repo, "feat/lagging", 3600)
+        backdate_worktree_admin(active_wt, 3600)
+
+        # 2. Merge feat/merged into main (main advances ahead of feat/lagging!)
+        git(self.repo, "checkout", "-b", "feat/merged")
+        commit_file(self.repo, "merged.txt", "ok\n", "feat: merged")
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--no-ff", "feat/merged", "-m", "merge feat/merged")
+        backdate_branch_reflog(self.repo, "feat/merged", 3600)
+
+        # 3. Merge feat/reset-guard into main too (we will reset main after scan)
+        git(self.repo, "checkout", "-b", "feat/reset-guard")
+        commit_file(self.repo, "reset_guard.txt", "guard\n", "feat: reset guard")
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--no-ff", "feat/reset-guard", "-m", "merge feat/reset-guard")
+        backdate_branch_reflog(self.repo, "feat/reset-guard", 3600)
+        backdate_branch_reflog(self.repo, "main", 3600)
+
+        # Scan from lagging linked worktree (HEAD != main)
+        res = self.scan(repo=active_wt, name="snap-lagging.json")
+        it_merged = self.find_item(res, "branch", "feat/merged")
+        it_guard = self.find_item(res, "branch", "feat/reset-guard")
+        self.assertEqual(it_merged["zone"], "green")
+        self.assertEqual(it_guard["zone"], "green")
+
+        # Reset main back 1 commit so feat/reset-guard is no longer merged into live main,
+        # while feat/merged STILL is merged into live main (even though not into active_wt HEAD!).
+        git(self.repo, "reset", "--hard", "HEAD~1")
+
+        cres = self.clean(res["snapshot_path"], [it_merged["id"], it_guard["id"]])
+        self.assertEqual(cres["summary"]["cleaned"], 1)
+        self.assertEqual(cres["summary"]["skipped"], 1)
+        self.assertEqual(cres["summary"]["failed"], 0)
+        self.assertEqual(git(self.repo, "branch", "--list", "feat/merged").stdout.strip(), "")
+        self.assertNotEqual(git(self.repo, "branch", "--list", "feat/reset-guard").stdout.strip(), "")
+        self.assertIn("drifted", cres["skipped"][0]["reason"])
+
+    def test_stash_index_only_staged_changes_not_empty_green(self) -> None:
+        old_env = {"GIT_AUTHOR_DATE": f"{int(time.time() - 3600)} +0000", "GIT_COMMITTER_DATE": f"{int(time.time() - 3600)} +0000"}
+
+        # Stash 1: staged-only edit where working tree matches HEAD (stash^2 differs from stash^1!)
+        (self.repo / "app.py").write_text("print('staged-only-secret')\n", encoding="utf-8")
+        git(self.repo, "add", "app.py")
+        (self.repo / "app.py").write_text("print('v1')\n", encoding="utf-8")
+        git(self.repo, "stash", "push", "-m", "staged-only-stash", env_extra=old_env)
+
+        # Stash 2: normal staged + working tree change later committed identically -> still green
+        (self.repo / "app.py").write_text("print('both-match')\n", encoding="utf-8")
+        git(self.repo, "add", "app.py")
+        git(self.repo, "stash", "push", "-m", "staged-and-wt-match", env_extra=old_env)
+        commit_file(self.repo, "app.py", "print('both-match')\n", "feat: both match")
+
+        res = self.scan(name="snap-stash-idx.json")
+        stashes = {it["details"]["subject"]: it for it in res["items"] if it["category"] == "stash"}
+        it_staged_only = next(v for k, v in stashes.items() if "staged-only-stash" in k)
+        it_both_match = next(v for k, v in stashes.items() if "staged-and-wt-match" in k)
+
+        self.assertEqual(it_staged_only["zone"], "yellow")
+        self.assertNotIn("empty_stash", it_staged_only["reasons"])
+        self.assertIn("app.py", it_staged_only["preview"].get("staged_diff_stat", ""))
+        self.assertEqual(it_both_match["zone"], "green")
+
+    def test_worktree_submodule_refused_and_remove_failure_rolls_back(self) -> None:
+        # 1. Worktree with initialized submodule must be yellow and refused before mutating
+        sub = self.tmp_root / "subrepo"
+        sub.mkdir()
+        git(sub, "init", "-b", "main")
+        commit_file(sub, "sub.txt", "sub\n", "init sub")
+
+        git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", str(sub), "deps/sub")
+        git(self.repo, "commit", "-m", "add submodule")
+
+        wt_sub = self.tmp_root / "wt-sub"
+        git(self.repo, "worktree", "add", "-b", "feat/sub", str(wt_sub), "main")
+        git(wt_sub, "-c", "protocol.file.allow=always", "submodule", "update", "--init")
+        (wt_sub / "app.py").write_text("print('sub-dirty')\n", encoding="utf-8")
+        (wt_sub / ".env").write_text("SUB_SECRET=1\n", encoding="utf-8")
+        backdate_path(wt_sub / "app.py", 3600)
+        backdate_path(wt_sub / ".env", 3600)
+        backdate_branch_reflog(self.repo, "feat/sub", 3600)
+        backdate_worktree_admin(wt_sub, 3600)
+
+        # 2. Dirty worktree with untracked nested git repo (triggers git worktree remove failure
+        #    at 1c, testing rollback of backup stash and intact original .env!)
+        wt_nested = self.tmp_root / "wt-nested"
+        git(self.repo, "worktree", "add", "-b", "feat/nested", str(wt_nested), "main")
+        nested = wt_nested / "nested-repo"
+        nested.mkdir()
+        git(nested, "init", "-b", "main")
+        commit_file(nested, "n.txt", "nested\n", "init nested")
+        (wt_nested / "app.py").write_text("print('nested-dirty')\n", encoding="utf-8")
+        (wt_nested / ".env").write_text("NESTED_SECRET=1\n", encoding="utf-8")
+        backdate_path(wt_nested / "app.py", 3600)
+        backdate_path(wt_nested / ".env", 3600)
+        backdate_branch_reflog(self.repo, "feat/nested", 3600)
+        backdate_worktree_admin(wt_nested, 3600)
+
+        res = self.scan(name="snap-sub.json")
+        it_sub = self.find_item(res, "worktree", "wt-sub")
+        it_nested = self.find_item(res, "worktree", "wt-nested")
+        self.assertEqual(it_sub["zone"], "yellow")
+        self.assertIn("contains_submodules", it_sub["reasons"])
+
+        cres_sub = self.clean(res["snapshot_path"], [it_sub["id"]])
+        self.assertEqual(cres_sub["summary"]["skipped"], 1)
+        self.assertEqual(cres_sub["summary"]["failed"], 0)
+        self.assertTrue((wt_sub / ".env").exists())
+        self.assertEqual((wt_sub / "app.py").read_text(encoding="utf-8"), "print('sub-dirty')\n")
+        self.assertEqual(git(self.repo, "stash", "list").stdout.strip(), "")
+
+        cres_nested = self.clean(res["snapshot_path"], [it_nested["id"]], expect_rc=2)
+        self.assertEqual(cres_nested["summary"]["failed"], 1)
+        self.assertTrue(wt_nested.exists())
+        self.assertTrue((wt_nested / ".env").exists())
+        self.assertEqual((wt_nested / ".env").read_text(encoding="utf-8"), "NESTED_SECRET=1\n")
+        self.assertEqual((wt_nested / "app.py").read_text(encoding="utf-8"), "print('nested-dirty')\n")
+        self.assertEqual(git(self.repo, "stash", "list").stdout.strip(), "")
+        self.assertEqual(cres_nested["recovery"]["trashed_files"], [])
+
+    def test_snapshot_permissions_0600_stale_pruning_and_parent_symlink_escape(self) -> None:
+        import stat as stat_mod
+
+        custom_tmp = self.tmp_root / "isolated-tmp"
+        custom_tmp.mkdir()
+        env = os.environ.copy()
+        env["TMPDIR"] = str(custom_tmp)
+
+        # Create scratch file under docs/plans/
+        plans_dir = self.repo / "docs" / "plans"
+        plans_dir.mkdir(parents=True)
+        plan_file = plans_dir / "PLAN-secret.md"
+        plan_file.write_text("# Top Secret Plan\n", encoding="utf-8")
+        backdate_path(plan_file, 3600)
+
+        p1 = subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "scan", "--repo", str(self.repo)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            check=True,
+        )
+        scan1 = json.loads(p1.stdout)
+        snap1 = pathlib.Path(scan1["snapshot_path"])
+        self.assertEqual(stat_mod.S_IMODE(os.stat(snap1).st_mode), 0o600)
+
+        # Plant one stale (>24h) and one fresh (<24h) snapshot for same repo_hash
+        prefix = snap1.name.rsplit("-", 3)[0]
+        stale_snap = custom_tmp / f"{prefix}-20200101-000000-1.json"
+        fresh_snap = custom_tmp / f"{prefix}-20990101-000000-2.json"
+        stale_snap.write_text("{}", encoding="utf-8")
+        fresh_snap.write_text("{}", encoding="utf-8")
+        backdate_path(stale_snap, 48 * 3600)
+        backdate_path(fresh_snap, 300)
+
+        subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), "scan", "--repo", str(self.repo)],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env,
+            check=True,
+        )
+        self.assertFalse(stale_snap.exists())
+        self.assertTrue(fresh_snap.exists())
+
+        # Swap parent dir docs/plans to a symlink pointing outside the worktree (preserving file stat/content)
+        outside = self.tmp_root / "outside-target"
+        outside.mkdir()
+        outside_plan = outside / "PLAN-secret.md"
+        shutil.copy2(plan_file, outside_plan)
+        shutil.rmtree(plans_dir)
+        os.symlink(str(outside), str(plans_dir))
+
+        it_plan = self.find_item(scan1, "scratch_file", "docs/plans/PLAN-secret.md")
+        cres = self.clean(str(snap1), [it_plan["id"]])
+        self.assertEqual(cres["summary"]["cleaned"], 0)
+        self.assertEqual(cres["summary"]["skipped"], 1)
+        self.assertIn("escapes worktree via symlink", cres["skipped"][0]["reason"])
+        self.assertTrue(outside_plan.exists())
+
 
 if __name__ == "__main__":
     unittest.main()

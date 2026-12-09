@@ -38,6 +38,8 @@ DEFAULT_MAX_PREVIEW_LINES = 50
 DEFAULT_MAX_PREVIEW_BYTES = 4096
 LARGE_GIT_DIR_BYTES = 500 * 1024 * 1024
 MAX_IGNORED_DIR_WALK_FILES = 500
+MAX_FULL_HASH_BYTES = 16 * 1024 * 1024
+STALE_SNAPSHOT_MAX_AGE_SECONDS = 86400
 
 PROTECTED_BRANCH_EXACT = {"main", "master", "develop", "dev"}
 PROTECTED_BRANCH_GLOBS = ("release/*",)
@@ -196,6 +198,49 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def sha256_sampled_file(abs_path: str, file_size: int) -> str:
+    """Fast content digest for large files (> MAX_FULL_HASH_BYTES): sample head/mid/tail 64 KiB."""
+    chunk_size = 65536
+    h = hashlib.sha256()
+    h.update(f"sampled:{file_size}:".encode("ascii"))
+    with open(abs_path, "rb") as fh:
+        h.update(fh.read(chunk_size))
+        mid = max(0, (file_size // 2) - (chunk_size // 2))
+        fh.seek(mid)
+        h.update(fh.read(chunk_size))
+        tail = max(0, file_size - chunk_size)
+        fh.seek(tail)
+        h.update(fh.read(chunk_size))
+    return h.hexdigest()
+
+
+def fast_dir_size_bytes(path: str) -> int:
+    """Fast approximate disk usage for large trees (worktrees, .git), falling back to Python walk."""
+    if not os.path.lexists(path):
+        return 0
+    if os.path.islink(path) or os.path.isfile(path):
+        try:
+            return os.lstat(path).st_size
+        except OSError:
+            return 0
+    if shutil.which("du"):
+        try:
+            proc = subprocess.run(
+                ["du", "-sk", path],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=10,
+            )
+            if proc.returncode == 0 and proc.stdout.strip():
+                first_tok = proc.stdout.strip().split()[0]
+                if first_tok.isdigit():
+                    return int(first_tok) * 1024
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return dir_size_bytes(path)
+
+
 def dir_size_bytes(path: str) -> int:
     if not os.path.lexists(path):
         return 0
@@ -265,7 +310,10 @@ def compute_dirty_digest(wt_path: str, non_ignored: Sequence[Tuple[str, str]]) -
                 st = os.lstat(abs_p)
                 h.update(f"{st.st_mtime_ns}:{st.st_size}:".encode("ascii"))
                 if os.path.islink(abs_p) or os.path.isfile(abs_p):
-                    h.update(sha256_path(abs_p).encode("ascii"))
+                    if not os.path.islink(abs_p) and st.st_size > MAX_FULL_HASH_BYTES:
+                        h.update(sha256_sampled_file(abs_p, st.st_size).encode("ascii"))
+                    else:
+                        h.update(sha256_path(abs_p).encode("ascii"))
                 elif os.path.isdir(abs_p):
                     h.update(f"dir:{max_tree_mtime_ns(abs_p)}:{dir_size_bytes(abs_p)}".encode("ascii"))
             except OSError:
@@ -330,7 +378,7 @@ def parse_worktrees(repo: str) -> List[Dict[str, Any]]:
     return worktrees
 
 
-def discover_repo_context(repo_arg: str) -> Dict[str, Any]:
+def discover_repo_context(repo_arg: str, *, compute_git_dir_size: bool = True) -> Dict[str, Any]:
     if not os.path.exists(repo_arg):
         raise RepoCleanError(f"Repository path does not exist: {repo_arg}")
     top_proc = run_git(repo_arg, ["rev-parse", "--show-toplevel"])
@@ -370,7 +418,7 @@ def discover_repo_context(repo_arg: str) -> Dict[str, Any]:
         if p and os.path.isdir(p) and p not in reference_worktrees:
             reference_worktrees.append(p)
 
-    git_dir_size = dir_size_bytes(git_common_dir)
+    git_dir_size = fast_dir_size_bytes(git_common_dir) if compute_git_dir_size else 0
 
     return {
         "active_worktree": active_worktree,
@@ -799,6 +847,24 @@ def list_local_branches(repo: str) -> List[Tuple[str, str, str]]:
     return branches
 
 
+def detect_worktree_remove_blockers(wt_path: str) -> List[str]:
+    """Detect conditions (e.g. initialized submodules) that cause `git worktree remove` to fail."""
+    blockers: List[str] = []
+    gitmodules = os.path.join(wt_path, ".gitmodules")
+    if os.path.isfile(gitmodules):
+        proc = run_git(wt_path, ["submodule", "status"])
+        if proc.returncode == 0:
+            for line in proc.stdout.splitlines():
+                if not line.strip():
+                    continue
+                # Leading '-' indicates an uninitialized submodule; initialized ones block worktree remove.
+                if not line.startswith("-"):
+                    parts = line[1:].strip().split()
+                    sub_path = parts[1] if len(parts) >= 2 else line.strip()
+                    blockers.append(f"initialized_submodule:{sub_path}")
+    return blockers
+
+
 def inspect_worktree_state(
     ctx: Dict[str, Any],
     wt: Dict[str, Any],
@@ -846,9 +912,11 @@ def inspect_worktree_state(
             "unverifiable_ignored": False,
             "unverifiable_reasons": [],
             "reasons": reasons,
+            "remove_blockers": [],
             "preview": {},
         }
 
+    remove_blockers = detect_worktree_remove_blockers(wt_path)
     status_proc = run_git(
         wt_path,
         ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
@@ -898,7 +966,7 @@ def inspect_worktree_state(
         signals.append(("branch_commit", b_info["commit_ct"]))
 
     idle, min_age, missing_signals = evaluate_idle(now, idle_seconds, signals)
-    size_bytes = dir_size_bytes(wt_path)
+    size_bytes = fast_dir_size_bytes(wt_path)
 
     base_sha = ctx["base_sha"]
     detached_at_base = bool(wt["detached"] and base_sha and wt["head"] == base_sha)
@@ -907,7 +975,7 @@ def inspect_worktree_state(
     has_unique_ignored = len(ignored_info["unique_ignored"]) > 0 or ignored_info["unverifiable_ignored"]
 
     reasons: List[str] = []
-    if not is_dirty and idle and not has_unique_ignored and (detached_at_base or mounted_branch_green):
+    if not is_dirty and idle and not has_unique_ignored and not remove_blockers and (detached_at_base or mounted_branch_green):
         zone = "green"
         if detached_at_base:
             reasons.append("clean_detached_at_base")
@@ -917,6 +985,8 @@ def inspect_worktree_state(
             reasons.append("has_identical_ignored_copies")
     else:
         zone = "yellow"
+        if remove_blockers:
+            reasons.append("contains_submodules")
         if is_dirty:
             reasons.append("dirty_worktree")
         if not idle:
@@ -951,6 +1021,8 @@ def inspect_worktree_state(
             ]
         if ignored_info["unverifiable_reasons"]:
             preview["unverifiable_reasons"] = ignored_info["unverifiable_reasons"]
+        if remove_blockers:
+            preview["remove_blockers"] = remove_blockers
 
     return {
         "zone": zone,
@@ -963,6 +1035,7 @@ def inspect_worktree_state(
         "unique_ignored": ignored_info["unique_ignored"],
         "unverifiable_ignored": ignored_info["unverifiable_ignored"],
         "unverifiable_reasons": ignored_info["unverifiable_reasons"],
+        "remove_blockers": remove_blockers,
         "reasons": reasons,
         "preview": preview,
     }
@@ -1038,32 +1111,59 @@ def stash_exact_matches_target(
     repo: str,
     stash_oid: str,
     tracked_changes: Sequence[Tuple[str, str]],
+    index_sha: Optional[str],
+    index_changes: Optional[Sequence[Tuple[str, str]]],
     untracked_blobs: Dict[str, Tuple[str, str]],
     target_sha: str,
 ) -> bool:
-    """Strictly prove every tracked/untracked change in stash is already identical on target_sha."""
-    present_paths: List[str] = []
-    deleted_paths: List[str] = []
-    for status, path in tracked_changes:
-        if status == "D":
-            deleted_paths.append(path)
-        elif status in ("A", "M", "T"):
-            present_paths.append(path)
-        else:
-            # Unknown or complex status -> refuse to classify as deterministic green.
-            return False
+    """Strictly prove every working-tree, staged-index (stash^2), and untracked (stash^3) change is identical on target_sha."""
+    def split_changes(changes: Sequence[Tuple[str, str]]) -> Optional[Tuple[List[str], List[str]]]:
+        present: List[str] = []
+        deleted: List[str] = []
+        for status, path in changes:
+            if status == "D":
+                deleted.append(path)
+            elif status in ("A", "M", "T"):
+                present.append(path)
+            else:
+                return None
+        return present, deleted
 
-    all_paths = sorted(set(present_paths) | set(deleted_paths) | set(untracked_blobs.keys()))
+    wt_split = split_changes(tracked_changes)
+    if wt_split is None:
+        return False
+    wt_present, wt_deleted = wt_split
+
+    idx_present: List[str] = []
+    idx_deleted: List[str] = []
+    if index_sha is not None:
+        if index_changes is None:
+            return False
+        idx_split = split_changes(index_changes)
+        if idx_split is None:
+            return False
+        idx_present, idx_deleted = idx_split
+
+    all_paths = sorted(
+        set(wt_present) | set(wt_deleted) | set(idx_present) | set(idx_deleted) | set(untracked_blobs.keys())
+    )
     if not all_paths:
         return True
 
-    stash_blobs = git_tree_blobs(repo, stash_oid, present_paths)
+    stash_blobs = git_tree_blobs(repo, stash_oid, wt_present)
+    index_blobs = git_tree_blobs(repo, index_sha, idx_present) if (index_sha and idx_present) else {}
     target_blobs = git_tree_blobs(repo, target_sha, all_paths)
 
-    for p in present_paths:
+    for p in wt_present:
         if p not in stash_blobs or target_blobs.get(p) != stash_blobs[p]:
             return False
-    for p in deleted_paths:
+    for p in wt_deleted:
+        if p in target_blobs:
+            return False
+    for p in idx_present:
+        if p not in index_blobs or target_blobs.get(p) != index_blobs[p]:
+            return False
+    for p in idx_deleted:
         if p in target_blobs:
             return False
     for p, expected in untracked_blobs.items():
@@ -1116,14 +1216,23 @@ def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dic
 
         parent_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{oid}^1"])
         parent_sha = parent_proc.stdout.strip() if parent_proc.returncode == 0 else None
+        index_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{oid}^2"])
+        index_sha = index_proc.stdout.strip() if index_proc.returncode == 0 else None
         tracked_changes = parse_stash_tracked_diff(repo, parent_sha, oid) if parent_sha else None
+        index_changes = parse_stash_tracked_diff(repo, parent_sha, index_sha) if (parent_sha and index_sha) else ([] if index_sha is None else None)
         untracked_blobs = list_stash_untracked_tree(repo, oid)
 
-        empty_stash = tracked_changes is not None and len(tracked_changes) == 0 and len(untracked_blobs) == 0
+        empty_stash = (
+            tracked_changes is not None
+            and index_changes is not None
+            and len(tracked_changes) == 0
+            and len(index_changes) == 0
+            and len(untracked_blobs) == 0
+        )
         matched_target: Optional[str] = None
-        if not empty_stash and tracked_changes is not None:
+        if not empty_stash and tracked_changes is not None and index_changes is not None:
             for label, t_sha in targets:
-                if stash_exact_matches_target(repo, oid, tracked_changes, untracked_blobs, t_sha):
+                if stash_exact_matches_target(repo, oid, tracked_changes, index_sha, index_changes, untracked_blobs, t_sha):
                     matched_target = label
                     break
 
@@ -1144,10 +1253,16 @@ def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dic
         if zone == "yellow":
             stat_proc = run_git(repo, ["stash", "show", "--stat", oid])
             stat_lines = stat_proc.stdout.splitlines() if stat_proc.returncode == 0 else []
+            staged_stat_lines: List[str] = []
+            if parent_sha and index_sha and index_changes:
+                idx_stat_proc = run_git(repo, ["diff", "--stat", parent_sha, index_sha])
+                if idx_stat_proc.returncode == 0:
+                    staged_stat_lines = idx_stat_proc.stdout.splitlines()
             preview = {
                 "subject": st["subject"],
                 "diff_stat": "\n".join(stat_lines[:25]),
                 "diff_stat_truncated": len(stat_lines) > 25,
+                "staged_diff_stat": "\n".join(staged_stat_lines[:25]) if staged_stat_lines else "",
                 "untracked_files": sorted(untracked_blobs.keys())[:20],
                 "untracked_truncated": len(untracked_blobs) > 20,
             }
@@ -1170,6 +1285,7 @@ def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dic
                     "selector_at_scan": st["selector"],
                     "subject": st["subject"],
                     "tracked_file_count": len(tracked_changes) if tracked_changes is not None else None,
+                    "staged_file_count": len(index_changes) if index_changes is not None else None,
                     "untracked_file_count": len(untracked_blobs),
                     "matched_target": matched_target,
                 },
@@ -1522,6 +1638,7 @@ def build_scan_result(
                 "identical_ignored": state["identical_ignored"],
                 "unique_ignored": state["unique_ignored"],
                 "unverifiable_ignored": state["unverifiable_ignored"],
+                "remove_blockers": state["remove_blockers"],
             },
             "details": {
                 "path": wt["path"],
@@ -1531,6 +1648,7 @@ def build_scan_result(
                 "is_dirty": state["is_dirty"],
                 "identical_ignored_paths": [x["path"] for x in state["identical_ignored"]],
                 "unique_ignored_paths": [x["path"] for x in state["unique_ignored"]],
+                "remove_blockers": state["remove_blockers"],
             },
             "preview": state["preview"],
         }
@@ -1564,6 +1682,8 @@ def build_scan_result(
                     "branch": b_name,
                     "tip_sha": b_info["tip_sha"],
                     "merged": b_info["merged"],
+                    "cherry_equivalent": b_info["cherry_equivalent"],
+                    "base_sha": ctx["base_sha"],
                     "zone": zone,
                 },
                 "details": {
@@ -1617,12 +1737,13 @@ def build_scan_result(
     yellow_count = sum(1 for it in items if it["zone"] == "yellow")
     reclaimable_bytes = sum(it["size_bytes"] for it in items)
 
+    default_temp_repo_hash: Optional[str] = None
     if snapshot_out:
         snapshot_path = os.path.abspath(snapshot_out)
     else:
-        repo_hash = hashlib.sha256(ctx["git_common_dir"].encode("utf-8")).hexdigest()[:10]
+        default_temp_repo_hash = hashlib.sha256(ctx["git_common_dir"].encode("utf-8")).hexdigest()[:10]
         ts_str = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-        fname = f"repo-clean-{repo_hash}-{ts_str}-{os.getpid()}.json"
+        fname = f"repo-clean-{default_temp_repo_hash}-{ts_str}-{os.getpid()}.json"
         snapshot_path = os.path.join(tempfile.gettempdir(), fname)
 
     result = {
@@ -1656,10 +1777,47 @@ def build_scan_result(
     }
 
     os.makedirs(os.path.dirname(snapshot_path), exist_ok=True)
-    with open(snapshot_path, "w", encoding="utf-8") as fh:
+    fd = os.open(snapshot_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(snapshot_path, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
         json.dump(result, fh, ensure_ascii=False, indent=2)
 
+    if default_temp_repo_hash is not None:
+        prune_stale_temp_snapshots(default_temp_repo_hash, snapshot_path, now)
+
     return result
+
+
+def prune_stale_temp_snapshots(
+    repo_hash: str,
+    keep_path: str,
+    now: float,
+    max_age_seconds: int = STALE_SNAPSHOT_MAX_AGE_SECONDS,
+) -> None:
+    """Best-effort cleanup of stale OS-temp snapshots (>24h) for the same repo."""
+    tmp_dir = tempfile.gettempdir()
+    prefix = f"repo-clean-{repo_hash}-"
+    keep_norm = os.path.normpath(keep_path)
+    try:
+        with os.scandir(tmp_dir) as it:
+            for entry in it:
+                if not entry.name.startswith(prefix) or not entry.name.endswith(".json"):
+                    continue
+                if os.path.normpath(entry.path) == keep_norm:
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    age = now - entry.stat(follow_symlinks=False).st_mtime
+                    if age > max_age_seconds:
+                        os.unlink(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        pass
 
 
 def slugify(text: str) -> str:
@@ -1687,8 +1845,10 @@ def move_to_trash_or_fallback(
     trash_mode: str,
     fallback_dir: Optional[str],
     dry_run: bool,
+    original_override: Optional[str] = None,
 ) -> Dict[str, str]:
     """Move a file or directory to OS Trash, falling back to an out-of-repo backup dir."""
+    orig_label = original_override or abs_path
     if trash_mode == "auto":
         if sys.platform == "darwin" and shutil.which("trash"):
             method = "macos_trash"
@@ -1696,27 +1856,27 @@ def move_to_trash_or_fallback(
             if not dry_run:
                 proc = subprocess.run(["trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 if proc.returncode == 0:
-                    return {"original": abs_path, "method": method, "destination": dest_desc}
+                    return {"original": orig_label, "method": method, "destination": dest_desc}
             else:
-                return {"original": abs_path, "method": method, "destination": dest_desc}
+                return {"original": orig_label, "method": method, "destination": dest_desc}
 
         if shutil.which("gio"):
             method = "gio_trash"
             if not dry_run:
                 proc = subprocess.run(["gio", "trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 if proc.returncode == 0:
-                    return {"original": abs_path, "method": method, "destination": "OS Trash (gio)"}
+                    return {"original": orig_label, "method": method, "destination": "OS Trash (gio)"}
             else:
-                return {"original": abs_path, "method": method, "destination": "OS Trash (gio)"}
+                return {"original": orig_label, "method": method, "destination": "OS Trash (gio)"}
 
         if shutil.which("trash-put"):
             method = "trash_put"
             if not dry_run:
                 proc = subprocess.run(["trash-put", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                 if proc.returncode == 0:
-                    return {"original": abs_path, "method": method, "destination": "OS Trash (trash-put)"}
+                    return {"original": orig_label, "method": method, "destination": "OS Trash (trash-put)"}
             else:
-                return {"original": abs_path, "method": method, "destination": "OS Trash (trash-put)"}
+                return {"original": orig_label, "method": method, "destination": "OS Trash (trash-put)"}
 
     # Fallback: out-of-repo timestamped safe backup directory.
     base_dir = fallback_dir or os.path.join(
@@ -1734,7 +1894,19 @@ def move_to_trash_or_fallback(
     if not dry_run:
         os.makedirs(os.path.dirname(dest), exist_ok=True)
         shutil.move(abs_path, dest)
-    return {"original": abs_path, "method": "fallback_dir", "destination": dest}
+    return {"original": orig_label, "method": "fallback_dir", "destination": dest}
+
+
+def stage_copy_file(src_path: str, staging_root: str, idx: int) -> str:
+    """Copy a file or symlink into a private staging directory without mutating src_path."""
+    slot_dir = os.path.join(staging_root, str(idx))
+    os.makedirs(slot_dir, exist_ok=True)
+    dst = os.path.join(slot_dir, os.path.basename(src_path))
+    if os.path.islink(src_path):
+        os.symlink(os.readlink(src_path), dst)
+    else:
+        shutil.copy2(src_path, dst)
+    return dst
 
 
 def verify_worktree_live(
@@ -1769,6 +1941,10 @@ def verify_worktree_live(
         return False, "drifted: worktree HEAD changed since scan", None
     if live_wt["branch"] != fp["branch"]:
         return False, "drifted: worktree branch changed since scan", None
+
+    live_blockers = detect_worktree_remove_blockers(wt_path)
+    if live_blockers:
+        return False, f"refused: worktree contains initialized submodules ({', '.join(live_blockers)}); remove manually", None
 
     status_proc = run_git(
         wt_path,
@@ -1806,8 +1982,11 @@ def verify_file_live(ctx: Dict[str, Any], item: Dict[str, Any]) -> Tuple[bool, O
     abs_p = item["path"]
 
     # Defense-in-depth containment & protection floor check.
-    if not is_subpath(os.path.normpath(abs_p), wt_path):
+    norm_abs = os.path.normpath(abs_p)
+    if not is_subpath(norm_abs, wt_path):
         return False, "protected: path outside worktree"
+    if not is_subpath(realpath_str(os.path.dirname(norm_abs)), wt_path):
+        return False, "protected: parent path escapes worktree via symlink"
     if is_protected_persistent_path(rel):
         return False, "protected: persistent config or env file"
     if not os.path.lexists(abs_p):
@@ -1882,7 +2061,7 @@ def execute_clean(
         raise RepoCleanError("No item IDs provided to clean")
 
     snap_repo = snap["repo"]
-    ctx = discover_repo_context(snap_repo["active_worktree"])
+    ctx = discover_repo_context(snap_repo["active_worktree"], compute_git_dir_size=False)
     if ctx["git_common_dir"] != snap_repo["git_common_dir"]:
         raise RepoCleanError("Snapshot repository does not match live git common dir")
 
@@ -1924,29 +2103,9 @@ def execute_clean(
                 cleaned.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "size_bytes": it["size_bytes"], "action": "would_prune" if dry_run else "pruned"})
                 continue
 
-            # 1a. Back up dirty worktree to shared stash list.
-            if fp["is_dirty"]:
-                label = fp["branch"] or os.path.basename(wt_path)
-                if not dry_run:
-                    st_proc = run_git(
-                        wt_path,
-                        ["stash", "push", "--include-untracked", "-m", f"repo-clean backup: {label}"],
-                    )
-                    if st_proc.returncode != 0:
-                        failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": f"backup stash failed: {st_proc.stderr.strip()}"})
-                        continue
-                    oid_proc = run_git(repo, ["rev-parse", "--verify", "refs/stash"], check=True)
-                    backup_oid = oid_proc.stdout.strip()
-                    protected_stash_oids.add(backup_oid)
-                    recovery["worktree_backup_stashes"].append(
-                        {
-                            "worktree": wt_path,
-                            "branch": fp["branch"],
-                            "oid": backup_oid,
-                            "command": f"git stash apply {backup_oid}",
-                        }
-                    )
-                else:
+            wt_slug = slugify(os.path.basename(wt_path))
+            if dry_run:
+                if fp["is_dirty"]:
                     recovery["worktree_backup_stashes"].append(
                         {
                             "worktree": wt_path,
@@ -1955,37 +2114,134 @@ def execute_clean(
                             "command": "git stash push --include-untracked (backup)",
                         }
                     )
+                for ufile in fp["unique_ignored"]:
+                    abs_u = os.path.join(wt_path, ufile["path"])
+                    if os.path.lexists(abs_u):
+                        rec = move_to_trash_or_fallback(
+                            abs_u,
+                            rel_hint=f"worktrees/{wt_slug}/{ufile['path']}",
+                            repo_slug=repo_slug,
+                            run_ts=run_ts,
+                            trash_mode=trash_mode,
+                            fallback_dir=fallback_dir,
+                            dry_run=True,
+                        )
+                        recovery["trashed_files"].append(rec)
+                need_worktree_prune = True
+                removed_worktree_paths.add(wt_path)
+                cleaned.append(
+                    {
+                        "id": it["id"],
+                        "category": "worktree",
+                        "name": it["name"],
+                        "path": wt_path,
+                        "size_bytes": it["size_bytes"],
+                        "action": "would_remove",
+                    }
+                )
+                continue
 
-            # 1b. Preserve unique non-cache ignored files to Trash / fallback dir.
-            wt_slug = slugify(os.path.basename(wt_path))
-            for ufile in fp["unique_ignored"]:
-                abs_u = os.path.join(wt_path, ufile["path"])
-                if os.path.lexists(abs_u):
-                    rec = move_to_trash_or_fallback(
-                        abs_u,
-                        rel_hint=f"worktrees/{wt_slug}/{ufile['path']}",
-                        repo_slug=repo_slug,
-                        run_ts=run_ts,
-                        trash_mode=trash_mode,
-                        fallback_dir=fallback_dir,
-                        dry_run=dry_run,
-                    )
-                    recovery["trashed_files"].append(rec)
+            # 1a. Stage copies of unique non-cache ignored files BEFORE mutating wt_path.
+            # Original files stay intact inside wt_path until `git worktree remove` succeeds.
+            staging_root: Optional[str] = None
+            staged_ignored: List[Tuple[str, str, str]] = []  # (staged_path, rel_path, orig_abs)
+            if fp["unique_ignored"]:
+                staging_root = tempfile.mkdtemp(prefix="repo-clean-stage-")
+                os.chmod(staging_root, 0o700)
+                try:
+                    for idx_u, ufile in enumerate(fp["unique_ignored"]):
+                        abs_u = os.path.join(wt_path, ufile["path"])
+                        if os.path.lexists(abs_u):
+                            staged_p = stage_copy_file(abs_u, staging_root, idx_u)
+                            staged_ignored.append((staged_p, ufile["path"], abs_u))
+                except Exception:
+                    shutil.rmtree(staging_root, ignore_errors=True)
+                    raise
 
-            # 1c. Remove worktree (never --force).
-            if not dry_run:
-                rm_proc = run_git(repo, ["worktree", "remove", wt_path])
-                if rm_proc.returncode != 0:
-                    failed.append(
-                        {
-                            "id": it["id"],
-                            "category": "worktree",
-                            "name": it["name"],
-                            "path": wt_path,
-                            "error": f"git worktree remove refused (not forcing): {rm_proc.stderr.strip()}",
-                        }
-                    )
+            # 1b. Back up dirty worktree to shared stash list.
+            backup_oid: Optional[str] = None
+            if fp["is_dirty"]:
+                label = fp["branch"] or os.path.basename(wt_path)
+                st_proc = run_git(
+                    wt_path,
+                    ["stash", "push", "--include-untracked", "-m", f"repo-clean backup: {label}"],
+                )
+                if st_proc.returncode != 0:
+                    if staging_root:
+                        shutil.rmtree(staging_root, ignore_errors=True)
+                    failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": f"backup stash failed: {st_proc.stderr.strip()}"})
                     continue
+                oid_proc = run_git(repo, ["rev-parse", "--verify", "refs/stash"], check=True)
+                backup_oid = oid_proc.stdout.strip()
+                protected_stash_oids.add(backup_oid)
+
+            # 1c. Remove worktree (never --force). On failure, discard staged copies and roll back backup stash.
+            rm_proc = run_git(repo, ["worktree", "remove", wt_path])
+            if rm_proc.returncode != 0:
+                if staging_root:
+                    shutil.rmtree(staging_root, ignore_errors=True)
+                rollback_note = ""
+                if backup_oid:
+                    apply_proc = run_git(wt_path, ["stash", "apply", "--index", backup_oid])
+                    if apply_proc.returncode != 0:
+                        apply_proc = run_git(wt_path, ["stash", "apply", backup_oid])
+                    if apply_proc.returncode == 0:
+                        top_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", "refs/stash"])
+                        if top_proc.returncode == 0 and top_proc.stdout.strip() == backup_oid:
+                            run_git(repo, ["stash", "drop", "stash@{0}"])
+                            protected_stash_oids.discard(backup_oid)
+                            rollback_note = " (restored working tree edits cleanly)"
+                    else:
+                        recovery["worktree_backup_stashes"].append(
+                            {
+                                "worktree": wt_path,
+                                "branch": fp["branch"],
+                                "oid": backup_oid,
+                                "command": f"git stash apply {backup_oid}",
+                            }
+                        )
+                        rollback_note = f" (edits preserved in backup stash {backup_oid})"
+                failed.append(
+                    {
+                        "id": it["id"],
+                        "category": "worktree",
+                        "name": it["name"],
+                        "path": wt_path,
+                        "error": f"git worktree remove refused (not forcing): {rm_proc.stderr.strip()}{rollback_note}",
+                    }
+                )
+                continue
+
+            # 1d. Finalize recovery records and move staged ignored copies into Trash / fallback dir.
+            if backup_oid:
+                recovery["worktree_backup_stashes"].append(
+                    {
+                        "worktree": wt_path,
+                        "branch": fp["branch"],
+                        "oid": backup_oid,
+                        "command": f"git stash apply {backup_oid}",
+                    }
+                )
+            if staged_ignored:
+                try:
+                    for staged_p, rel_u, orig_abs in staged_ignored:
+                        rec = move_to_trash_or_fallback(
+                            staged_p,
+                            rel_hint=f"worktrees/{wt_slug}/{rel_u}",
+                            repo_slug=repo_slug,
+                            run_ts=run_ts,
+                            trash_mode=trash_mode,
+                            fallback_dir=fallback_dir,
+                            dry_run=False,
+                            original_override=orig_abs,
+                        )
+                        recovery["trashed_files"].append(rec)
+                finally:
+                    if staging_root:
+                        shutil.rmtree(staging_root, ignore_errors=True)
+            elif staging_root:
+                shutil.rmtree(staging_root, ignore_errors=True)
+
             need_worktree_prune = True
             removed_worktree_paths.add(wt_path)
             cleaned.append(
@@ -1995,7 +2251,7 @@ def execute_clean(
                     "name": it["name"],
                     "path": wt_path,
                     "size_bytes": it["size_bytes"],
-                    "action": "would_remove" if dry_run else "removed",
+                    "action": "removed",
                 }
             )
         except Exception as exc:
@@ -2037,7 +2293,27 @@ def execute_clean(
             skipped.append({"id": it["id"], "category": "branch", "name": b_name, "reason": "drifted: tip SHA changed since scan"})
             continue
 
-        flag = "-d" if fp["merged"] else "-D"
+        live_base_sha = ctx["base_sha"]
+        if fp["merged"]:
+            if not live_base_sha or run_git(repo, ["merge-base", "--is-ancestor", live_tip, live_base_sha]).returncode != 0:
+                skipped.append({"id": it["id"], "category": "branch", "name": b_name, "reason": "drifted: branch is no longer merged into base branch"})
+                continue
+            head_contains_tip = bool(
+                ctx["head_sha"]
+                and (
+                    ctx["head_sha"] == live_base_sha
+                    or run_git(repo, ["merge-base", "--is-ancestor", live_tip, ctx["head_sha"]]).returncode == 0
+                )
+            )
+            flag = "-d" if head_contains_tip else "-D"
+        else:
+            if fp.get("cherry_equivalent") and fp.get("base_sha") and live_base_sha != fp.get("base_sha"):
+                ch = run_git(repo, ["cherry", live_base_sha, live_tip]) if live_base_sha else None
+                ch_lines = [ln for ln in ch.stdout.splitlines() if ln.strip()] if (ch and ch.returncode == 0) else []
+                if not ch_lines or not all(ln.startswith("-") for ln in ch_lines):
+                    skipped.append({"id": it["id"], "category": "branch", "name": b_name, "reason": "drifted: branch is no longer cherry-equivalent to base branch"})
+                    continue
+            flag = "-D"
         if not dry_run:
             del_proc = run_git(repo, ["branch", flag, b_name])
             if del_proc.returncode != 0:
