@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 面向 PR 合入与并发多 Agent 任务后的确定性脚本化清理流（`v3.1.0`）。通过零第三方依赖的 Python 3 脚本（[`scripts/repo_clean.py`](scripts/repo_clean.py)）一次性完成离线只读扫描、`.env` SHA-256 哈希比对、静置时间判定与 TOCTOU 防漂移执行——**将 100% 确定性安全项归入 `🟢` 一键清理，为 `🟡` 模糊项预打包受限预览供 AI 给出 1 句摘要与 `(推荐：删/留)`**，统一走系统回收站或仓库外安全备份目录，并附 Commit SHA 恢复回执。
+> 面向 PR 合入与并发多 Agent 任务后的确定性脚本化清理流（`v3.2.0`）。通过零第三方依赖的 Python 3 脚本（[`scripts/repo_clean.py`](scripts/repo_clean.py)）一次性完成离线只读扫描、`.env` SHA-256 哈希比对、`code-sync` 临时工作区安全识别、静置时间判定与 TOCTOU 防漂移执行——**将 100% 确定性安全项归入 `🟢` 一键清理，为 `🟡` 模糊项预打包受限预览供 AI 给出 1 句摘要与 `(推荐：删/留)`**，统一走系统回收站或仓库外安全备份目录，并附 Commit SHA 恢复回执。
 
 ## 快速触发
 
@@ -23,8 +23,39 @@ flowchart LR
 - **硬保护底线（`scan` 与 `clean` 双重强制）**：仅覆盖当前仓库与 `git worktree list` 关联检出；无条件保护当前活跃、主工作区与 `locked` worktree、`main`/`master`/`develop`/`dev`/`release/*`、远端 `origin` 分支、所有 Git 已跟踪文件、保留工作区内的 `.env*`、构建依赖缓存、`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursor/rules/**`/`.claude/skills/**`/`.agents/**` 等持久配置及 `SPEC*`/`DESIGN*`/`TODO*`/`NOTES*` 通用文档。
 - **确定性 `🟢` 与 AI 判读 `🟡` 严格分流**：
   - **Worktree `.env`/忽略文件哈希比对**：展开非缓存类忽略文件（含嵌套目录）并与主仓/当前保留 worktree 逐文件比对 SHA-256——字节完全一致的副本允许留在 `🟢` 直接清理（报告注明一致副本，不污染回收站），凡独占或内容有差异的文件归入 `🟡` 并在删前移入回收站/备份目录。
-  - **严格 Stash 与空闲判定**：只读扫描全程启用 `git --no-optional-locks`（不触碰 `.git/index` 修改时间，不干扰并行会话锁），校验 reflog/提交/index/文件 mtime 全部静置 `>10 分钟`；Stash 仅在为空（含暂存区 `stash@{n}^2`）或工作区/暂存区（`^2`）/未跟踪树（`^3`）全部改动与 `<base_branch>`/`HEAD` 的 Git blob OID 完全一致时才进 `🟢`；未提交过的并行分支、含子模块的 worktree、`*.swp` 与窄匹配 AI 草稿（`PLAN*`、`docs/plans/`、`.claude/plans/` 等，并自动去重已注册的 Git worktree）全部留在 `🟡`。
+  - **严格 Stash、`code-sync` 临时工作区与空闲判定**：只读扫描全程启用 `git --no-optional-locks`（不触碰 `.git/index` 修改时间，不干扰并行会话锁），校验 reflog/提交/index/文件 mtime 全部静置 `>10 分钟`；Stash 仅在为空（含暂存区 `stash@{n}^2`）或工作区/暂存区（`^2`）/未跟踪树（`^3`）全部改动与 `<base_branch>`/`HEAD` 的 Git blob OID 完全一致时才进 `🟢`；对携带私有 gitdir 校验标记且干净静置的 `code-sync` 临时 worktree 识别为 `🟢`（`stale_code_sync_worktree`，仅删临时检出目录、绝不删除受保护分支）；未带标记的历史 `*-sync-*` 目录、未提交过的并行分支、含子模块的 worktree、`*.swp` 与窄匹配 AI 草稿（`PLAN*`、`docs/plans/`、`.claude/plans/` 等，并自动去重已注册的 Git worktree）全部留在 `🟡`。
 - **防并发漂移执行与全量可恢复**：`clean --snapshot <tmp> --ids <csv>` 在执行前实时复验每项 SHA/OID/mtime/哈希、`<base_branch>` 实时祖先关系及父目录符号链接归属——扫描后被并行会话改动的项自动跳过（`drifted`）；严格按 `Worktree（先拷贝暂存独占忽略文件 + 脏态备份为受保护 stash，若 git worktree remove 被拒则自动回滚且不破坏原文件）→ 本地分支 → Stash（按 OID 动态定位降序删除，免疫索引偏移）→ 临时/草稿文件` 执行且永不使用 `--force`；所有待删文件统一走系统回收站（`trash`/`gio trash`/`trash-put`），无回收站环境自动退回 `~/.local/share/repo-clean-trash/<repo>/<ts>/`，临时快照以 `0600` 权限落盘并自动清理超 24 小时陈旧快照，输出可复制的 `git branch` / `git stash apply` 恢复回执（绝不运行 `git gc --prune=now`）。
+
+## 真实输出示例
+
+<details>
+<summary><strong>展开查看输出样例</strong> — 双区扫描清单、单步确认卡与恢复回执</summary>
+
+```markdown
+扫描完成：共 4 项可归整（约释放 148 MB）｜ 🟢 确定安全 2 项 ｜ 🟡 需拍板 2 项
+
+🟢 确定安全（2 项）
+- #1 [worktree] `app-sync-main`（146 MB）— code-sync 临时工作区，仅删目录不删 `main` 分支（含与主仓一致的 `.env`）
+- #2 [branch] `fix/stale-retry` — 已合入 `main`，静置 3 天
+
+🟡 需拍板（2 项）
+- #3 [branch] `feat/export-v2` — 领先 2 提交（`exportCsv.ts`），核心逻辑已随 squash 提交 `9a41c2f` 合入 `main` → (推荐：删 — 已等价合入)
+- #4 [scratch] `PLAN-oauth-migration.md`（18 KB）— 含尚未落地的 PKCE 切换步骤（`auth.ts` 中未实现）→ (推荐：留 — 进行中草稿)
+
+[单步决策卡]
+1. (Recommended) 清理全部 🟢 + 推荐删除的 🟡（#1, #2, #3，共 3 项）
+2. 仅清理全部 🟢（共 2 项），保留全部 🟡
+3. 先执行 git fetch --prune 刷新远端状态后再重扫
+4. 暂不清理
+
+---
+已清理 3 项（释放 146 MB）｜跳过 0 项｜保留 🟡：#4（`PLAN-oauth-migration.md`）
+恢复命令：
+  git branch fix/stale-retry 4e8b21a
+  git branch feat/export-v2 81d904c
+```
+
+</details>
 
 ## 安装
 

@@ -27,6 +27,24 @@ Built on **minimal necessary constraints**—anchoring stance, judgment, and aut
 - **No preset rails**: Deliberately prescribes **no** analysis dimensions, **no** fixed workflow, **no** reasoning path, and **no** output template—adapting naturally to software repos, products, research, writing, workflows, or any other project domain.
 - **Clear authorization boundary**: Freely explores, senses, reasons, and runs non-destructive probes; pauses for explicit user confirmation before important decisions or substantive changes (modifying project files/state, shifting core direction/contracts, irreversible or external actions) unless already authorized.
 
+## Example Output
+
+<details>
+<summary><strong>Preview real output</strong> — challenging an idea from repository evidence before touching files</summary>
+
+```markdown
+User: /project-evolution I'm thinking of adding a weekly status-report generator skill to this repo.
+
+Evidence vs. Premise Check:
+- Verified repo reality: permanent skill descriptions currently consume 1,615 / 2,000 chars across 7 tightly scoped software-engineering skills (`test_skills_lint.py:21-22`).
+- Structural tension: a generic weekly-report writer sits outside the repo's engineering-lifecycle focus and taxes every session's system-prompt budget while delivering little codebase-grounded differentiation over a plain user prompt.
+- Higher-leverage reframe: if the real pain is turning a week of commits/PRs into a factual release or handoff summary without missing shortcuts, consider either (A) extending `work-report`'s commit-range mode (`HEAD~20..HEAD` / `--since="7 days ago"`) with zero new permanent prompt tax, or (B) keeping personal reporting templates out of the core engineering suite.
+
+No files were modified. Which direction fits your real intent?
+```
+
+</details>
+
 ## Installation
 
 Install globally via `npx skills add lastxuanain/ainward-skills --skill project-evolution -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (see the [root README](../../README.md)).

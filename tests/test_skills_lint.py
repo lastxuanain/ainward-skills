@@ -8,6 +8,7 @@ consistency, relative Markdown links, and core behavioral safety redlines.
 
 from __future__ import annotations
 
+import json
 import pathlib
 import re
 import unittest
@@ -15,6 +16,18 @@ from typing import Any, Dict, List, Tuple
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "skills"
+ANTIGRAVITY_PLUGIN_ALLOWED_KEYS = {
+    "name",
+    "displayName",
+    "description",
+    "logo",
+    "suggestedPrompts",
+    "version",
+    "author",
+    "homepage",
+    "repository",
+    "disabled",
+}
 
 MAX_NAME_LEN = 64
 MAX_SPEC_DESC_LEN = 1024
@@ -55,17 +68,28 @@ def parse_frontmatter(md_text: str) -> Tuple[Dict[str, Any], str]:
             else:
                 data[key] = "\n".join(block).strip()
         elif val == "":
-            nested: Dict[str, str] = {}
+            indented: List[str] = []
             while i < len(lines) and lines[i].startswith("  "):
-                sub = lines[i].strip()
-                sm = re.match(r"^([a-zA-Z0-9_-]+):\s*(.*)$", sub)
-                if sm:
-                    sv = sm.group(2).strip()
+                indented.append(lines[i].strip())
+                i += 1
+            if indented and all(item.startswith("- ") for item in indented):
+                items: List[str] = []
+                for item in indented:
+                    sv = item[2:].strip()
                     if len(sv) >= 2 and sv[0] == sv[-1] and sv[0] in ('"', "'"):
                         sv = sv[1:-1]
-                    nested[sm.group(1)] = sv
-                i += 1
-            data[key] = nested
+                    items.append(sv)
+                data[key] = items
+            else:
+                nested: Dict[str, str] = {}
+                for sub in indented:
+                    sm = re.match(r"^([a-zA-Z0-9_-]+):\s*(.*)$", sub)
+                    if sm:
+                        sv = sm.group(2).strip()
+                        if len(sv) >= 2 and sv[0] == sv[-1] and sv[0] in ('"', "'"):
+                            sv = sv[1:-1]
+                        nested[sm.group(1)] = sv
+                data[key] = nested
         else:
             if len(val) >= 2 and val[0] == val[-1] and val[0] in ('"', "'"):
                 val = val[1:-1]
@@ -168,6 +192,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 rpath = sdir / rname
                 self.assertTrue(rpath.is_file(), f"Missing {rpath}")
                 rtext = rpath.read_text(encoding="utf-8")
+                self.assertIn("<details>", rtext, f"{rpath} missing collapsible real-output example")
                 explicit_versions = re.findall(r"`v(\d+\.\d+\.\d+)`", rtext)
                 for found_v in explicit_versions:
                     self.assertEqual(
@@ -175,6 +200,9 @@ class SkillsLintTestCase(unittest.TestCase):
                         ver,
                         f"{rpath} mentions v{found_v} but SKILL.md metadata.version is {ver}",
                     )
+
+        self.assertIn("<details>", root_en, "Root README.md missing collapsible real-output showcase")
+        self.assertIn("<details>", root_zh, "Root README.zh-CN.md missing collapsible real-output showcase")
 
         # Ensure every `npx skills add` install snippet across READMEs uses explicit global `-g`.
         for md in sorted(REPO_ROOT.rglob("README*.md")):
@@ -227,6 +255,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 "Contamination-Free Dispatch Packet",
                 "--no-optional-locks",
                 "[推测]",
+                "agents/agent-review.md",
             ],
             "code-sync": [
                 "scripts/code_sync.py",
@@ -234,11 +263,14 @@ class SkillsLintTestCase(unittest.TestCase):
                 "Zero-edit guard",
                 "git stash",
                 "git commit",
+                "--reuse-temp-worktree",
+                "reused_temp_worktree",
             ],
             "repo-clean": [
                 "scripts/repo_clean.py",
                 "git gc --prune=now",
                 "never fall back to hand-writing",
+                "stale_code_sync_worktree",
             ],
             "frontend-craft": [
                 "Precedence",
@@ -261,6 +293,91 @@ class SkillsLintTestCase(unittest.TestCase):
                     text,
                     f"Behavioral redline {marker!r} missing from skills/{skill_name}/SKILL.md",
                 )
+
+    def test_plugin_manifests_and_changelog_parity(self) -> None:
+        claude_plugin_path = REPO_ROOT / ".claude-plugin" / "plugin.json"
+        marketplace_path = REPO_ROOT / ".claude-plugin" / "marketplace.json"
+        agy_plugin_path = REPO_ROOT / "plugin.json"
+        changelog_path = REPO_ROOT / "CHANGELOG.md"
+
+        for p in (claude_plugin_path, marketplace_path, agy_plugin_path, changelog_path):
+            self.assertTrue(p.is_file(), f"Missing required release/plugin file: {p}")
+
+        claude_plugin = json.loads(claude_plugin_path.read_text(encoding="utf-8"))
+        marketplace = json.loads(marketplace_path.read_text(encoding="utf-8"))
+        agy_plugin = json.loads(agy_plugin_path.read_text(encoding="utf-8"))
+        changelog = changelog_path.read_text(encoding="utf-8")
+
+        suite_ver = claude_plugin.get("version", "")
+        self.assertRegex(suite_ver, SEMVER_RE, f"Invalid Claude plugin version: {suite_ver!r}")
+        self.assertEqual(claude_plugin.get("name"), "ainward-skills")
+        self.assertEqual(claude_plugin.get("license"), "MIT")
+
+        # Claude marketplace manifest must stay conflict-free with .claude-plugin/plugin.json.
+        plugins = marketplace.get("plugins")
+        self.assertIsInstance(plugins, list)
+        self.assertEqual(len(plugins), 1)
+        entry = plugins[0]
+        self.assertEqual(entry.get("name"), "ainward-skills")
+        self.assertEqual(entry.get("version"), suite_ver)
+        self.assertEqual(entry.get("source"), "./")
+        self.assertIs(entry.get("strict"), True)
+        for forbidden_override in ("skills", "agents", "commands", "hooks"):
+            self.assertNotIn(
+                forbidden_override,
+                entry,
+                f"marketplace.json must not declare {forbidden_override!r} alongside .claude-plugin/plugin.json",
+            )
+
+        # Antigravity root plugin.json must use only officially supported top-level fields.
+        unknown_agy_keys = set(agy_plugin.keys()) - ANTIGRAVITY_PLUGIN_ALLOWED_KEYS
+        self.assertEqual(unknown_agy_keys, set(), f"Unsupported top-level keys in plugin.json: {unknown_agy_keys}")
+        self.assertEqual(agy_plugin.get("name"), "ainward-skills")
+        self.assertEqual(agy_plugin.get("version"), suite_ver)
+        prompts = agy_plugin.get("suggestedPrompts", [])
+        self.assertIsInstance(prompts, list)
+        self.assertTrue(1 <= len(prompts) <= 3 and all(isinstance(x, str) and x.strip() for x in prompts))
+
+        # CHANGELOG must include the current suite version header and current versions of all skills.
+        self.assertIn(f"## [{suite_ver}]", changelog, f"CHANGELOG.md missing section for suite version {suite_ver}")
+        for sdir in self.skill_dirs():
+            fm, _ = parse_frontmatter((sdir / "SKILL.md").read_text(encoding="utf-8"))
+            sver = fm["metadata"]["version"]
+            self.assertIn(
+                f"| `{sdir.name}` | `{sver}` |",
+                changelog,
+                f"CHANGELOG.md skill version matrix out of sync for {sdir.name} ({sver})",
+            )
+
+    def test_readonly_reviewer_agent_and_charter_parity(self) -> None:
+        agent_path = REPO_ROOT / "agents" / "agent-review.md"
+        skill_path = SKILLS_DIR / "agent-review" / "SKILL.md"
+        self.assertTrue(agent_path.is_file(), "Missing bundled read-only subagent agents/agent-review.md")
+
+        afm, abody = parse_frontmatter(agent_path.read_text(encoding="utf-8"))
+        self.assertEqual(afm.get("name"), "agent-review")
+        tools = afm.get("tools", [])
+        disallowed = afm.get("disallowedTools", [])
+        self.assertIsInstance(tools, list)
+        self.assertIsInstance(disallowed, list)
+        for req_tool in ("Read", "Grep", "Glob", "Bash"):
+            self.assertIn(req_tool, tools)
+        for forbidden_tool in ("Write", "Edit", "NotebookEdit"):
+            self.assertNotIn(forbidden_tool, tools)
+            self.assertIn(forbidden_tool, disallowed)
+
+        # Verify exact parity of Part 2 audit sections between SKILL.md and agents/agent-review.md.
+        skill_text = skill_path.read_text(encoding="utf-8")
+        marker = "### 1. Stack-Adaptive 3D Audit & Read-Only Boundary"
+        self.assertIn(marker, skill_text)
+        self.assertIn(marker, abody)
+        skill_charter_tail = skill_text.split(marker, 1)[1].strip()
+        agent_charter_tail = abody.split(marker, 1)[1].strip()
+        self.assertEqual(
+            agent_charter_tail,
+            skill_charter_tail,
+            "agents/agent-review.md drifted from skills/agent-review/SKILL.md Part 2 charter",
+        )
 
 
 if __name__ == "__main__":

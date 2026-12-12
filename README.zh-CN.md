@@ -24,15 +24,83 @@ flowchart LR
 | **[project-evolution](skills/project-evolution/README.zh-CN.md)** | 轻量、通用、最小必要约束的项目主动演进伙伴（不限领域）：不预设分析维度、固定流程或输出模板，基于实际证据与项目整体价值主动发现盲区、潜在需求、跨维度关联与机会，或深度质疑与拓展用户想法，仅在重要决策或实质性变更前停下确认授权。 | `/project-evolution`、`"项目演进"`、`"审视项目"`、`"拓展想法"`、`"what am I missing"`、`"explore this idea"` | [详情 →](skills/project-evolution/README.zh-CN.md) |
 | **[plan-review](skills/plan-review/README.zh-CN.md)** | 动笔前先读源码，用 2–3 句大白话还原真实痛点与目标（破除 XY 问题、带代码定位纠偏），仅对真分歧提问，交付自包含完整执行计划（全量文件与契约清单、有序步骤 `1..N`、可执行验收方案）。 | `/plan-review`、`"方案评审"`、`"需求纠偏"`、`"对齐需求"`、`"复述需求"`、`"in-your-own-words"` | [详情 →](skills/plan-review/README.zh-CN.md) |
 | **[work-report](skills/work-report/README.zh-CN.md)** | 改完代码后一屏按功能模块讲清改了什么（附可点击文件行号链接），主动用 `⚠️` 坦白临时变通与隐式假设，如实汇报验证结果。 | `/work-report`、`"向我汇报"`、`"工作汇报"`、`"汇报一下这次改动"` | [详情 →](skills/work-report/README.zh-CN.md) |
-| **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错，`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |
-| **[code-sync](skills/code-sync/README.zh-CN.md)** | 脚本驱动的跨分支语义移植：由零依赖 Python 3 脚本确定性完成 `--no-optional-locks` 探测、安全快进/隔离 `worktree` 准备与白名单提交，AI 专注工程意图提炼与目标架构原生适配。 | `/code-sync`、`"代码同步"`、`"同步到分支"`、`"把改动同步到"` | [详情 →](skills/code-sync/README.zh-CN.md) |
-| **[repo-clean](skills/repo-clean/README.zh-CN.md)** | 脚本驱动的仓库与关联 `worktree` 清理流：用零依赖 Python 3 脚本确定性完成扫描、`.env` SHA-256 比对、静置校验与 TOCTOU 防漂移执行，`🟢` 一键安全清理、`🟡` 预打包摘要给 AI 判读，附回收站/仓库外备份与 SHA 恢复回执。 | `/repo-clean`、`"清理仓库"`、`"清理工作区"`、`"清理 worktree"`、`"清理中间产物"` | [详情 →](skills/repo-clean/README.zh-CN.md) |
+| **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错，`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环（插件安装模式附带宿主级禁写的 `agents/agent-review.md`）。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |
+| **[code-sync](skills/code-sync/README.zh-CN.md)** | 脚本驱动的跨分支语义移植：由零依赖 Python 3 脚本确定性完成 `--no-optional-locks` 探测、安全快进/隔离 `worktree` 准备（含供 `repo-clean` 识别的私有 gitdir 标记）与白名单提交，AI 专注工程意图提炼与目标架构原生适配。 | `/code-sync`、`"代码同步"`、`"同步到分支"`、`"把改动同步到"` | [详情 →](skills/code-sync/README.zh-CN.md) |
+| **[repo-clean](skills/repo-clean/README.zh-CN.md)** | 脚本驱动的仓库与关联 `worktree` 清理流：用零依赖 Python 3 脚本确定性完成扫描、`.env` SHA-256 比对、`code-sync` 临时工作区安全识别、静置校验与 TOCTOU 防漂移执行，`🟢` 一键安全清理、`🟡` 预打包摘要给 AI 判读，附回收站/仓库外备份与 SHA 恢复回执。 | `/repo-clean`、`"清理仓库"`、`"清理工作区"`、`"清理 worktree"`、`"清理中间产物"` | [详情 →](skills/repo-clean/README.zh-CN.md) |
 
 ## 可选领域工程规范（按前端任务自动生效）
 
 | Skill | 一句话定位 | 触发方式 | 文档 |
 |-------|------------|----------|------|
 | **[frontend-craft](skills/frontend-craft/README.zh-CN.md)** | 单文件零额外加载的产品 UI 工艺、跨页一致性与状态规范：按改动粒度自适应侦察，锁死三级 Token、表格/弹窗契约、五态完整度、中文输入法防误触与框架状态边界，根除 AI 塑料感（底层原生 Web API 检索交由官方 `modern-web-guidance` 等技能互补）。 | 新建/重构前端组件与页面自动生效，或 `/frontend-craft`、`"前端规范"`、`"UI 规范"`、`"去 AI 味"` | [详情 →](skills/frontend-craft/README.zh-CN.md) |
+
+---
+
+## 真实效果速览
+
+<details>
+<summary><strong>展开查看 3 个代表性真实输出切片</strong> — <code>plan-review</code>（纠偏+计划）、<code>work-report</code>（一屏交底）、<code>repo-clean</code>（双区卡片+恢复回执）</summary>
+
+#### 1. `plan-review` — 动手前先穿透 XY 问题并锁定完整契约
+```markdown
+**本意、纠偏与边界**
+单次导出超 1 万条账单会撞到网关 30s 超时；目标是将 CSV 导出改为异步提交 + 状态轮询下载，且不重写查询引擎。
+- 现实纠偏：没必要新引 Redis/BullMQ —— `jobs.ts:18-45` 已有基于 Postgres 的 `enqueueJob()` 队列（财务报表正在复用）→ 直接复用，避免新增基础设施运维成本。
+- Non-Goals：不改 PDF 导出与账单 SQL 筛选逻辑。
+
+**全量改动文件与契约清单**
+- [修改] `exportRoutes.ts:24-61` — `POST /exports` 改为返回 `202 { jobId }`，新增租户隔离的 `GET /exports/:jobId`。
+- [新增] `invoiceExportJob.ts` — 异步导出 Worker，写对象存储并更新 `export_jobs.status`。
+- [修改] `exportRoutes.test.ts:12-88` — 覆盖 `202` 入队、轮询完成与失败态断言。
+
+**有序执行步骤与兜底**
+1. 新增 `invoiceExportJob.ts`，以 `(tenantId, requestHash)` 做幂等去重，异常显式落库为 `failed`（严禁静默吞错）。
+2. 修改 `exportRoutes.ts` 接入 `enqueueJob("invoice_export", ...)` 并补充跨租户 `404` 校验。
+3. 补齐 `exportRoutes.test.ts` 正反用例。
+
+**可执行验收方案**
+- `pnpm test exportRoutes.test.ts` — 5 条用例全绿。
+- `pnpm tsc --noEmit` — 零类型错误。
+
+确认即可按此计划实施，或直接指出微调点。
+```
+
+#### 2. `work-report` — 一屏讲清改动、坦白 `⚠️` 妥协与实测状态
+```markdown
+已完成 — 共 2 块 / 4 个文件｜验证：`pnpm test auth` 通过，E2E 未验证｜⚠️ 1 项隐式假设
+
+#1 Token 并发刷新单飞锁 — `tokenClient.ts:34-79`、`authStore.ts:18-41`
+- 将并发 401 触发的多次 refresh 请求合并为同一个在途 Promise，避免并发请求互相作废新下发的 refresh token。
+- ⚠️ 取舍与假设：在途锁仅限当前浏览器标签页内生效（未通过 `BroadcastChannel` 跨标签页同步），多标签页同时过期仍可能并发刷新。
+- 验证情况：Ran `pnpm test auth` — 11 passed。
+
+#2 [配套] 补充 `RefreshState` 类型定义与单测 Mock（`authTypes.ts:9`、`authMocks.ts:44`）— 未验证：Playwright E2E 依赖本地测试库未启动。
+```
+
+#### 3. `repo-clean` — 确定性 `🟢` 与 AI 判读 `🟡` + 单步确认卡
+```markdown
+扫描完成：共 4 项可归整（约释放 148 MB）｜ 🟢 确定安全 2 项 ｜ 🟡 需拍板 2 项
+
+🟢 确定安全（2 项）
+- #1 [worktree] `app-sync-main`（146 MB）— code-sync 临时工作区，仅删目录不删 `main` 分支（含与主仓一致的 `.env`）
+- #2 [branch] `fix/stale-retry` — 已合入 `main`，静置 3 天
+
+🟡 需拍板（2 项）
+- #3 [branch] `feat/export-v2` — 领先 2 提交（`exportCsv.ts`），核心逻辑已随 squash 提交 `9a41c2f` 合入 `main` → (推荐：删 — 已等价合入)
+- #4 [scratch] `PLAN-oauth-migration.md`（18 KB）— 含尚未落地的 PKCE 切换步骤（`auth.ts` 中未实现）→ (推荐：留 — 进行中草稿)
+
+[单步决策卡]
+1. (Recommended) 清理全部 🟢 + 推荐删除的 🟡（#1, #2, #3，共 3 项）
+2. 仅清理全部 🟢（共 2 项），保留全部 🟡
+3. 先执行 git fetch --prune 刷新远端状态后再重扫
+4. 暂不清理
+
+# 清理完成后自动输出可复制恢复回执：
+# git branch fix/stale-retry 4e8b21a
+# git branch feat/export-v2 81d904c
+```
+
+</details>
 
 ---
 
@@ -64,6 +132,19 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --status
 ```
 
+### 方式三：原生 Plugin 安装（Claude Code 与 Antigravity）
+
+一键以版本化插件包安装全套 7 个技能；在 Claude Code 中还会同步注册**宿主级禁写**的专职只读审查子 Agent（[`agents/agent-review.md`](agents/agent-review.md)，彻底禁用 `Write`/`Edit`/`NotebookEdit`）：
+
+```bash
+# Claude Code：添加 Marketplace 并安装插件
+/plugin marketplace add lastxuanain/ainward-skills
+/plugin install ainward-skills@ainward-skills
+
+# Antigravity：将包含根 plugin.json 的仓库克隆或软链接到插件目录
+git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plugins/ainward-skills
+```
+
 ---
 
 ## 设计原则
@@ -78,15 +159,20 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 
 ```text
 ainward-skills/
+├── .claude-plugin/         # Claude Code 插件与 Marketplace 清单（plugin.json、marketplace.json）
+├── plugin.json             # Antigravity 原生插件清单
+├── agents/
+│   └── agent-review.md     # 宿主级只读代码审查子 Agent（Claude Code 插件内置）
 ├── scripts/
 │   └── link.sh             # 多 Agent 软链接同步、子集筛选与失效链接清理脚本
 ├── skills/
 │   └── <skill-name>/
 │       ├── SKILL.md        # Agent 读取的精炼核心指令
 │       ├── scripts/        # 可选零依赖确定性辅助脚本（repo-clean、code-sync）
-│       ├── README.md       # 英文说明
-│       └── README.zh-CN.md # 中文说明
-└── tests/                  # 脚本、link.sh、Skill 规范自动化校验与冒烟清单
+│       ├── README.md       # 英文说明（含折叠真实输出示例）
+│       └── README.zh-CN.md # 中文说明（含折叠真实输出示例）
+├── CHANGELOG.md            # 套件级版本里程碑与各技能版本对照表
+└── tests/                  # 脚本、link.sh、插件与 Skill 规范自动化校验及冒烟清单
 ```
 
-欢迎通过 [Issues](https://github.com/lastxuanain/ainward-skills/issues) 或 PR 交流共建。本项目遵循 **[MIT 许可证](LICENSE)** 发布。
+套件级变更记录见 [CHANGELOG.md](CHANGELOG.md)。欢迎通过 [Issues](https://github.com/lastxuanain/ainward-skills/issues) 或 PR 交流共建。本项目遵循 **[MIT 许可证](LICENSE)** 发布。

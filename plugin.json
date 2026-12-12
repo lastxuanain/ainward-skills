@@ -1,0 +1,17 @@
+{
+  "name": "ainward-skills",
+  "displayName": "Ainward Skills",
+  "description": "Low-cognitive-load, codebase-grounded Agent Skills covering project evolution, pre-code planning, change walkthroughs, read-only 3D code review, semantic branch porting, worktree hygiene, and frontend UI craft.",
+  "version": "1.0.0",
+  "author": {
+    "name": "Ainward",
+    "url": "https://github.com/lastxuanain"
+  },
+  "homepage": "https://github.com/lastxuanain/ainward-skills",
+  "repository": "https://github.com/lastxuanain/ainward-skills",
+  "suggestedPrompts": [
+    "/plan-review align on the real root problem and build a complete execution plan before editing code",
+    "/agent-review run an independent read-only 3D call-chain audit on my recent changes",
+    "/repo-clean scan stale worktrees, merged branches, stashes, and scratch files safely"
+  ]
+}

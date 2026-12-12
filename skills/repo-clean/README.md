@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Low-friction, script-backed Git repository and linked `worktree` cleanup (`v3.1.0`) after PR merges or parallel multi-agent tasks. Runs deterministic scanning, SHA-256 `.env` comparison, idle-time math, and TOCTOU-verified deletions inside a zero-dependency Python 3 script ([`scripts/repo_clean.py`](scripts/repo_clean.py))—**isolating 100% deterministic cleanups into `🟢` while pre-bundling bounded previews for AI `🟡` digests (`Keep / Delete`)**—with OS Trash / out-of-repo backup and Commit SHA recovery.
+> Low-friction, script-backed Git repository and linked `worktree` cleanup (`v3.2.0`) after PR merges or parallel multi-agent tasks. Runs deterministic scanning, SHA-256 `.env` comparison, verified `code-sync` temp-worktree recognition, idle-time math, and TOCTOU-verified deletions inside a zero-dependency Python 3 script ([`scripts/repo_clean.py`](scripts/repo_clean.py))—**isolating 100% deterministic cleanups into `🟢` while pre-bundling bounded previews for AI `🟡` digests (`Keep / Delete`)**—with OS Trash / out-of-repo backup and Commit SHA recovery.
 
 ## Quick Trigger
 
@@ -23,8 +23,39 @@ flowchart LR
 - **Hard protection floor (enforced in both `scan` and `clean`)**: Covers only the current repository and checkouts in `git worktree list`; unconditionally protects the active, primary, and `locked` worktrees, `main`/`master`/`develop`/`dev`/`release/*`, remote `origin` refs, tracked files (`git ls-files`), `.env*` in kept worktrees, active build/dependency caches, persistent AI configs (`CLAUDE.md`, `AGENTS.md`, `GEMINI.md`, `.cursor/rules/**`, `.claude/skills/**`, `.agents/**`), and general docs (`SPEC*`/`DESIGN*`/`TODO*`/`NOTES*`).
 - **Deterministic `🟢` vs. AI-digested `🟡` split**:
   - **Worktree `.env`/ignored SHA-256 check**: Expands non-cache ignored files (including nested paths) and compares SHA-256 hashes against kept reference worktrees—byte-identical copies stay `🟢` (noted transparently without Trash clutter), while unique or modified files route to `🟡` and are moved to Trash/backup before removal.
-  - **Strict stash & idle guarantees**: Uses `git --no-optional-locks` (never mutating `.git/index` mtimes or colliding with parallel agents), enforces `> 10 min` idle signals across reflog/commit/index/file mtimes, classifies stashes as `🟢` only when empty or exact blob-OID matched across working tree, staged index (`stash@{n}^2`), and untracked tree (`stash@{n}^3`) on `<base_branch>`/`HEAD`, and keeps untouched branches, submodule worktrees, `*.swp`, and AI scratch docs (`PLAN*`, `docs/plans/`, `.claude/plans/`, deduplicated against registered Git worktrees) in `🟡`.
+  - **Strict stash, `code-sync` carrier & idle guarantees**: Uses `git --no-optional-locks` (never mutating `.git/index` mtimes or colliding with parallel agents), enforces `> 10 min` idle signals across reflog/commit/index/file mtimes, classifies stashes as `🟢` only when empty or exact blob-OID matched across working tree, staged index (`stash@{n}^2`), and untracked tree (`stash@{n}^3`) on `<base_branch>`/`HEAD`, recognizes clean idle `code-sync` temp worktrees carrying a verified private-gitdir marker as `🟢` (`stale_code_sync_worktree`, removing only the temp checkout dir while leaving protected branches untouched), and keeps unmarked legacy `*-sync-*` checkouts, untouched branches, submodule worktrees, `*.swp`, and AI scratch docs (`PLAN*`, `docs/plans/`, `.claude/plans/`, deduplicated against registered Git worktrees) in `🟡`.
 - **TOCTOU-safe ordered execution & recovery**: `clean --snapshot <tmp> --ids <csv>` re-verifies every item's live SHA/OID/mtime/hash, `<base_branch>` ancestry, and parent-symlink containment before mutating—auto-skipping anything edited by a parallel session (`drifted`), staging copies of unique ignored files and rolling back backup stashes if `git worktree remove` refuses, resolving stashes dynamically by OID in descending order (immune to index shifts), moving all deleted/preserved files to OS Trash (`trash` / `gio trash` / `trash-put`) or an out-of-repo timestamped backup dir (`~/.local/share/repo-clean-trash/<repo>/<ts>/`) on headless systems, and printing copy-pasteable `git branch` / `git stash apply` recovery commands (never running `git gc --prune=now`). Snapshots are written `0600` in OS temp storage with stale (>24h) snapshots auto-pruned.
+
+## Example Output
+
+<details>
+<summary><strong>Preview real output</strong> — dual-zone scan report, single decision card & recovery receipt</summary>
+
+```markdown
+Scan complete: 4 items (~148 MB reclaimable) | 🟢 Safe: 2 | 🟡 Needs call: 2
+
+🟢 Safe (2 items)
+- #1 [worktree] `app-sync-main` (146 MB) — stale `code-sync` temp worktree (removes checkout dir only, keeps `main` intact; identical `.env`)
+- #2 [branch] `fix/stale-retry` — merged into `main`, idle 3d
+
+🟡 Needs Call (2 items)
+- #3 [branch] `feat/export-v2` — 2 commits ahead (`exportCsv.ts`); equivalent changes already landed via squash on `main` → (Rec: Delete — superseded by `9a41c2f`)
+- #4 [scratch] `PLAN-oauth-migration.md` (18 KB) — lists PKCE steps not yet present in `auth.ts` → (Rec: Keep — active draft)
+
+[Single decision card]
+1. (Recommended) Clean all 🟢 + recommended 🟡 (#1, #2, #3 — 3 items)
+2. Clean all 🟢 only (#1, #2 — 2 items), keep all 🟡
+3. Run `git fetch --prune` and rescan
+4. Cancel
+
+---
+Cleaned 3 items (146 MB freed) | Skipped: 0 | Retained 🟡: #4 (`PLAN-oauth-migration.md`)
+Recovery commands:
+  git branch fix/stale-retry 4e8b21a
+  git branch feat/export-v2 81d904c
+```
+
+</details>
 
 ## Installation
 

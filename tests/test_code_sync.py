@@ -122,11 +122,29 @@ class CodeSyncTestCase(unittest.TestCase):
         # Prepare safely fast-forwards unmounted local main via `git fetch .` and creates sibling worktree
         prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
         self.assertTrue(prep["created_temp_worktree"])
+        self.assertFalse(prep["reused_temp_worktree"])
+        self.assertTrue(prep["sync_marker_present"])
         self.assertTrue(prep["fast_forwarded"])
         self.assertEqual(prep["base_sha"], new_origin_sha)
         temp_wt = pathlib.Path(prep["landing_path"])
         self.assertTrue(temp_wt.is_dir())
         self.assertEqual(temp_wt.name, "app-sync-main")
+
+        # Private gitdir marker exists with 0600 permissions and never pollutes working tree git status
+        import stat as stat_mod
+
+        wt_git_dir = pathlib.Path(git(temp_wt, "rev-parse", "--git-dir").stdout.strip())
+        if not wt_git_dir.is_absolute():
+            wt_git_dir = (temp_wt / wt_git_dir).resolve()
+        marker_file = wt_git_dir / "ainward-code-sync.json"
+        self.assertTrue(marker_file.is_file())
+        self.assertEqual(stat_mod.S_IMODE(os.stat(marker_file).st_mode), 0o600)
+        self.assertEqual(git(temp_wt, "status", "--porcelain").stdout.strip(), "")
+
+        # Sense detects mounted_is_sync_worktree + mounted_sync_marker
+        s_after = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        self.assertTrue(s_after["target"]["mounted_is_sync_worktree"])
+        self.assertTrue(s_after["target"]["mounted_sync_marker"])
 
         # Source worktree & unrelated dirty file must remain untouched
         self.assertEqual(git(self.repo, "branch", "--show-current").stdout.strip(), "feat/work")
@@ -138,7 +156,9 @@ class CodeSyncTestCase(unittest.TestCase):
 
         # Explicit --reuse-temp-worktree allows reusing the registered sync worktree intentionally
         reused = run_cli("prepare", "--repo", str(self.repo), "--target", "main", "--reuse-temp-worktree")
+        self.assertFalse(reused["created_temp_worktree"])
         self.assertTrue(reused["reused_temp_worktree"])
+        self.assertTrue(reused["sync_marker_present"])
         self.assertEqual(reused["landing_path"], str(temp_wt))
 
         # Edit synced file + an unexpected extra file inside temp_wt

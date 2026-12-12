@@ -32,6 +32,24 @@ flowchart LR
 - **Upfront candor & honest verification**: Highlights `⚠️` compromises/assumptions once right where they occur (omitted when clean) and reports strictly observed test results vs. `Not verified: <reason>`.
 - **Zero modal gates + direct edits**: Stops cleanly without modal popups or robotic footers; ask for tweaks directly in chat to edit and re-verify on the spot.
 
+## Example Output
+
+<details>
+<summary><strong>Preview real output</strong> — 1-screen functional walkthrough with candid <code>⚠️</code> trade-offs</summary>
+
+```markdown
+Completed — 2 modules / 4 files | Checks: `pnpm test auth` passed, E2E not verified | ⚠️ 1 assumption
+
+#1 Token refresh single-flight guard — `tokenClient.ts:34-79`, `authStore.ts:18-41`
+- What changed: collapsed concurrent 401 refresh calls into one shared in-flight promise so parallel requests no longer invalidate each other's refresh token.
+- ⚠️ Trade-offs & assumptions: lock is tab-local (no cross-tab `BroadcastChannel` sync); simultaneous expiry across two open browser tabs can still race.
+- Verification: Ran `pnpm test auth` — 11 passed.
+
+#2 [Wiring] Exported `RefreshState` type & mock fixture (`authTypes.ts:9`, `authMocks.ts:44`) — Not verified: Playwright E2E requires local staging DB.
+```
+
+</details>
+
 ## Installation
 
 Install globally via `npx skills add lastxuanain/ainward-skills --skill work-report -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh):

@@ -25,9 +25,12 @@ import os
 import re
 import subprocess
 import sys
+import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 SCHEMA_VERSION = 1
+MARKER_FILENAME = "ainward-code-sync.json"
+MARKER_SCHEMA_VERSION = 1
 
 
 class CodeSyncError(RuntimeError):
@@ -84,6 +87,72 @@ def is_subpath(child: str, parent: str) -> bool:
     child_norm = os.path.normpath(child)
     parent_norm = os.path.normpath(parent)
     return child_norm == parent_norm or child_norm.startswith(parent_norm + os.sep)
+
+
+def resolve_worktree_git_dir(wt_path: str) -> Optional[str]:
+    proc = run_git(wt_path, ["rev-parse", "--git-dir"])
+    if proc.returncode != 0:
+        return None
+    raw = proc.stdout.strip()
+    if not raw:
+        return None
+    return realpath_str(raw if os.path.isabs(raw) else os.path.join(wt_path, raw))
+
+
+def read_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[str, Any]]:
+    """Fail-closed reader for a code-sync temp-worktree marker inside its private gitdir."""
+    git_dir = resolve_worktree_git_dir(wt_path)
+    if not git_dir or git_dir == git_common_dir:
+        return None
+    worktrees_admin_root = os.path.join(git_common_dir, "worktrees")
+    if not is_subpath(git_dir, worktrees_admin_root):
+        return None
+    marker_path = os.path.join(git_dir, MARKER_FILENAME)
+    if not os.path.isfile(marker_path) or os.path.islink(marker_path):
+        return None
+    try:
+        with open(marker_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("schema_version") != MARKER_SCHEMA_VERSION or data.get("created_by") != "code-sync":
+        return None
+    recorded_path = data.get("worktree_path")
+    target_branch = data.get("target_branch")
+    if not isinstance(recorded_path, str) or not isinstance(target_branch, str) or not target_branch.strip():
+        return None
+    if realpath_str(recorded_path) != realpath_str(wt_path):
+        return None
+    return data
+
+
+def write_sync_marker(wt_path: str, git_common_dir: str, target_branch: str) -> str:
+    """Write a private gitdir marker (never inside the working tree) for repo-clean interop."""
+    git_dir = resolve_worktree_git_dir(wt_path)
+    worktrees_admin_root = os.path.join(git_common_dir, "worktrees")
+    if not git_dir or git_dir == git_common_dir or not is_subpath(git_dir, worktrees_admin_root):
+        raise CodeSyncError(
+            f"Unable to resolve linked worktree gitdir for marker: {wt_path}",
+            error_code="marker_failed",
+        )
+    marker_path = os.path.join(git_dir, MARKER_FILENAME)
+    payload = {
+        "schema_version": MARKER_SCHEMA_VERSION,
+        "created_by": "code-sync",
+        "target_branch": target_branch,
+        "worktree_path": realpath_str(wt_path),
+        "created_at": int(time.time()),
+    }
+    fd = os.open(marker_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(marker_path, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    return marker_path
 
 
 def parse_status_porcelain_z(raw: bytes) -> List[Dict[str, str]]:
@@ -265,6 +334,9 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
     mounted_is_sync_worktree = bool(
         mounted_wt and os.path.normpath(mounted_wt["path"]) == planned_temp
     )
+    mounted_sync_marker = bool(
+        mounted_wt and read_sync_marker(mounted_wt["path"], ctx["git_common_dir"]) is not None
+    )
 
     audit_ref: Optional[str] = None
     cached_remote_used = False
@@ -306,6 +378,7 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
         "alignment": alignment,
         "mounted_worktree": mounted_wt["path"] if mounted_wt else None,
         "mounted_is_sync_worktree": mounted_is_sync_worktree,
+        "mounted_sync_marker": mounted_sync_marker,
         "mounted_worktree_dirty": mounted_dirty,
         "mounted_worktree_dirty_files": mounted_dirty_files,
         "lagging_dirty_worktree_commits": lagging_dirty_worktree_commits,
@@ -400,6 +473,7 @@ def cmd_prepare(
             "landing_path": wt_path,
             "created_temp_worktree": False,
             "reused_temp_worktree": info["mounted_is_sync_worktree"],
+            "sync_marker_present": info["mounted_sync_marker"],
             "fast_forwarded": fast_forwarded,
             "cached_remote_used": cached_remote_used,
             "base_sha": live_sha,
@@ -428,12 +502,15 @@ def cmd_prepare(
 
     run_git(repo, ["worktree", "add", planned_temp, target], check=True)
     landing_real = realpath_str(planned_temp)
+    write_sync_marker(landing_real, ctx["git_common_dir"], target)
     live_sha = run_git(landing_real, ["rev-parse", "HEAD"], check=True).stdout.strip()
     return {
         "schema_version": SCHEMA_VERSION,
         "target_branch": target,
         "landing_path": landing_real,
         "created_temp_worktree": True,
+        "reused_temp_worktree": False,
+        "sync_marker_present": True,
         "fast_forwarded": fast_forwarded,
         "cached_remote_used": cached_remote_used,
         "base_sha": live_sha,

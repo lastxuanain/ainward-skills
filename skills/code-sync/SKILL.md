@@ -9,7 +9,7 @@ license: MIT
 compatibility: Requires git and python3 (3.8+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.0.0"
+  version: "3.1.0"
 ---
 
 # Code Sync (语义化代码同步与跨分支移植)
@@ -98,8 +98,10 @@ and verification.
 1. Read `target` from `sense`:
    - `alignment == "diverged"` (`needs_decision: true`): flag for the decision
      gate below (never guess between local vs. remote).
-   - `planned_temp_worktree_exists` when `mounted_worktree` is `null`: flag the
-     existing sibling directory for the user instead of clobbering it.
+   - `planned_temp_worktree_exists` when `mounted_worktree` is `null`, or
+     `mounted_is_sync_worktree` is `true`: flag the existing sibling sync
+     directory for the user instead of clobbering it (ask whether to reuse a
+     registered sync worktree with `--reuse-temp-worktree` or clean it first).
    - Otherwise inspect `<target>` at `target.audit_target_ref` (using mounted
      files when `mounted_worktree` matches, else `git --no-optional-locks show`
      / `git grep`). Whenever `target.cached_remote_used` is `true`, mention in
@@ -123,9 +125,12 @@ and verification.
 
 1. Prepare the landing workspace via script (never runs `git stash`; safely
    fast-forwards clean mounted worktrees or unmounted refs, leaves dirty
-   mounted worktrees unmoved, or creates isolated `../<repo>-sync-<target>`):
+   mounted worktrees unmoved, or creates isolated `../<repo>-sync-<target>`
+   marked inside its private gitdir for `repo-clean` interop; pass
+   `--reuse-temp-worktree` only after the user confirms reusing an existing
+   registered `*-sync-*` worktree):
    ```bash
-   python3 "<skill-dir>/scripts/code_sync.py" prepare --repo "<cwd>" --target "<target>" [--allow-diverged-local]
+   python3 "<skill-dir>/scripts/code_sync.py" prepare --repo "<cwd>" --target "<target>" [--allow-diverged-local] [--reuse-temp-worktree]
    ```
 2. Adapt and verify inside `landing_path`:
    - Apply clean target-native edits + companion types/tests (no drive-by
@@ -145,8 +150,9 @@ and verification.
      - Review pointer (1 line, conditional): suggest `/agent-review` only when
        non-trivial semantic rewrites occurred or temp-worktree checks were
        skipped.
-   - Closing gate: stop with no question card when `created_temp_worktree` is
-     `false`. When `true`, open one `ask_question` card:
+   - Closing gate: stop with no question card when both `created_temp_worktree`
+     and `reused_temp_worktree` are `false`. When either is `true`, open one
+     `ask_question` card:
      - `(Recommended) Commit synced files on <target> and remove temporary worktree`
      - `Keep uncommitted changes and temporary worktree for manual inspection`
      *(If confirmed, run the allowlist-verified commit & cleanup script and

@@ -21,6 +21,7 @@ from typing import Any, Dict, List, Optional
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT_PATH = REPO_ROOT / "skills" / "repo-clean" / "scripts" / "repo_clean.py"
+CODE_SYNC_SCRIPT_PATH = REPO_ROOT / "skills" / "code-sync" / "scripts" / "code_sync.py"
 
 
 def git(cwd: pathlib.Path, *args: str, env_extra: Optional[Dict[str, str]] = None, check: bool = True) -> subprocess.CompletedProcess:
@@ -857,6 +858,118 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertEqual(cres["summary"]["skipped"], 1)
         self.assertIn("escapes worktree via symlink", cres["skipped"][0]["reason"])
         self.assertTrue(outside_plan.exists())
+
+    def test_code_sync_marked_temp_worktree_interop_and_toctou_defense(self) -> None:
+        # Prepare a repo where primary is on feat/work, main & develop are unmounted protected branches.
+        git(self.repo, "branch", "develop")
+        backdate_branch_reflog(self.repo, "develop", 7200)
+        git(self.repo, "checkout", "-b", "feat/work")
+        commit_file(self.repo, "work.py", "w = 1\n", "feat: work")
+        backdate_branch_reflog(self.repo, "feat/work", 7200)
+        main_sha_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+
+        # 1. Create a real code-sync temp worktree for protected `main` via code_sync.py prepare
+        cs_proc = subprocess.run(
+            [sys.executable, str(CODE_SYNC_SCRIPT_PATH), "prepare", "--repo", str(self.repo), "--target", "main"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        cs_prep = json.loads(cs_proc.stdout)
+        sync_wt = pathlib.Path(cs_prep["landing_path"])
+        self.assertTrue(cs_prep["created_temp_worktree"])
+        self.assertTrue(cs_prep["sync_marker_present"])
+        self.assertEqual(sync_wt.name, "demo-repo-sync-main")
+
+        # Also create an UNMARKED legacy sibling worktree mounting protected `develop`
+        legacy_wt = self.tmp_root / "demo-repo-sync-develop"
+        git(self.repo, "worktree", "add", str(legacy_wt), "develop")
+        backdate_worktree_admin(legacy_wt, 3600)
+
+        # 2. Freshly created (hot) code-sync worktree stays yellow with stale_code_sync_worktree (not protected_branch_mounted)
+        scan_hot = self.scan(name="snap-cs-hot.json")
+        it_hot = self.find_item(scan_hot, "worktree", "demo-repo-sync-main")
+        self.assertEqual(it_hot["zone"], "yellow")
+        self.assertIn("stale_code_sync_worktree", it_hot["reasons"])
+        self.assertIn("hot_or_unreadable_signal", it_hot["reasons"])
+        self.assertNotIn("protected_branch_mounted", it_hot["reasons"])
+        self.assertTrue(it_hot["details"]["code_sync_carrier"])
+
+        # Unmarked legacy sibling worktree stays conservatively yellow with protected_branch_mounted
+        it_legacy = self.find_item(scan_hot, "worktree", "demo-repo-sync-develop")
+        self.assertEqual(it_legacy["zone"], "yellow")
+        self.assertIn("protected_branch_mounted", it_legacy["reasons"])
+        self.assertFalse(it_legacy["details"]["code_sync_carrier"])
+
+        # 3. Age the marked code-sync worktree (index, HEAD, and private-gitdir marker >10m)
+        backdate_worktree_admin(sync_wt, 3600)
+        wt_gd_raw = git(sync_wt, "rev-parse", "--git-dir").stdout.strip()
+        wt_gd = pathlib.Path(wt_gd_raw) if os.path.isabs(wt_gd_raw) else (sync_wt / wt_gd_raw).resolve()
+        marker_path = wt_gd / "ainward-code-sync.json"
+        backdate_path(marker_path, 3600)
+
+        # 3a. Dirty marked worktree stays yellow (never silently green)
+        (sync_wt / "app.py").write_text("print('wip')\n", encoding="utf-8")
+        backdate_path(sync_wt / "app.py", 3600)
+        scan_dirty = self.scan(name="snap-cs-dirty.json")
+        it_dirty = self.find_item(scan_dirty, "worktree", "demo-repo-sync-main")
+        self.assertEqual(it_dirty["zone"], "yellow")
+        self.assertIn("stale_code_sync_worktree", it_dirty["reasons"])
+        self.assertIn("dirty_worktree", it_dirty["reasons"])
+        git(sync_wt, "checkout", "--", "app.py")
+        backdate_worktree_admin(sync_wt, 3600)
+
+        # 3b. Clean + idle marked worktree turns GREEN, while protected `main` is NEVER in branch candidates
+        scan_green = self.scan(name="snap-cs-green.json")
+        it_green = self.find_item(scan_green, "worktree", "demo-repo-sync-main")
+        self.assertEqual(it_green["zone"], "green")
+        self.assertIn("stale_code_sync_worktree", it_green["reasons"])
+        self.assertTrue(it_green["details"]["code_sync_carrier"])
+        branch_names = [it["name"] for it in scan_green["items"] if it["category"] == "branch"]
+        self.assertNotIn("main", branch_names)
+        self.assertNotIn("develop", branch_names)
+
+        # 3c. TOCTOU defense: tampering/removing the marker between scan and clean skips removal
+        saved_marker = marker_path.read_text(encoding="utf-8")
+        marker_path.unlink()
+        cres_tamper = self.clean(scan_green["snapshot_path"], [it_green["id"]])
+        self.assertEqual(cres_tamper["summary"]["cleaned"], 0)
+        self.assertEqual(cres_tamper["summary"]["skipped"], 1)
+        self.assertIn("code-sync marker changed or disappeared", cres_tamper["skipped"][0]["reason"])
+        self.assertTrue(sync_wt.exists())
+
+        # Restore exact marker bytes & backdate, then clean succeeds and leaves `main` completely intact
+        marker_path.write_text(saved_marker, encoding="utf-8")
+        backdate_path(marker_path, 3600)
+        cres_ok = self.clean(scan_green["snapshot_path"], [it_green["id"]])
+        self.assertEqual(cres_ok["summary"]["cleaned"], 1)
+        self.assertEqual(cres_ok["summary"]["failed"], 0)
+        self.assertFalse(sync_wt.exists())
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_sha_before)
+
+        # 4. Repurposed sync worktree (user switches away from target_branch) loses code_sync_carrier status
+        cs_proc2 = subprocess.run(
+            [sys.executable, str(CODE_SYNC_SCRIPT_PATH), "prepare", "--repo", str(self.repo), "--target", "main"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        sync_wt2 = pathlib.Path(json.loads(cs_proc2.stdout)["landing_path"])
+        git(sync_wt2, "checkout", "-b", "feat/repurposed")
+        commit_file(sync_wt2, "rep.py", "r = 1\n", "feat: repurposed")
+        backdate_branch_reflog(self.repo, "feat/repurposed", 3600)
+        backdate_worktree_admin(sync_wt2, 3600)
+        wt_gd2_raw = git(sync_wt2, "rev-parse", "--git-dir").stdout.strip()
+        wt_gd2 = pathlib.Path(wt_gd2_raw) if os.path.isabs(wt_gd2_raw) else (sync_wt2 / wt_gd2_raw).resolve()
+        backdate_path(wt_gd2 / "ainward-code-sync.json", 3600)
+
+        scan_repurposed = self.scan(name="snap-cs-repurposed.json")
+        it_rep = self.find_item(scan_repurposed, "worktree", "demo-repo-sync-main")
+        self.assertEqual(it_rep["zone"], "yellow")
+        self.assertFalse(it_rep["details"]["code_sync_carrier"])
+        self.assertIn("unmerged_branch", it_rep["reasons"])
 
 
 if __name__ == "__main__":

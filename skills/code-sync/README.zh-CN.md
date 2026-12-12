@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 脚本驱动的语义化跨分支移植流（`v3.0.0`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备与白名单校验提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
+> 脚本驱动的语义化跨分支移植流（`v3.1.0`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）与白名单校验提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
 
 ## 快速触发
 
@@ -25,9 +25,28 @@ flowchart LR
     E --> F["5. 精简结果交付（+ 可选 code_sync.py finish）"]
 ```
 
-- **确定性 Git 外壳 + AI 语义移植**：[`scripts/code_sync.py`](scripts/code_sync.py)（零第三方依赖，需 `git` + `python3`）分别承担 `sense`（全程 `--no-optional-locks`，不污染并行 worktree `.git/index` 修改时间）、`prepare`（安全 `merge --ff-only`/`git fetch .` 快进、保护已挂载脏 worktree、拦截残留同名临时目录、绝不擅自 `git stash`）与 `finish`（仅提交声明的白名单文件并无 `--force` 移除临时 worktree）。
+- **确定性 Git 外壳 + AI 语义移植**：[`scripts/code_sync.py`](scripts/code_sync.py)（零第三方依赖，需 `git` + `python3`）分别承担 `sense`（全程 `--no-optional-locks`，不污染并行 worktree `.git/index` 修改时间）、`prepare`（安全 `merge --ff-only`/`git fetch .` 快进、保护已挂载脏 worktree、拦截残留同名临时目录并支持用户确认后 `--reuse-temp-worktree` 复用、在私有 gitdir 写入 `ainward-code-sync.json` 供 `repo-clean` 识别、绝不擅自 `git stash`）与 `finish`（仅提交声明的白名单文件并无 `--force` 移除临时 worktree）。
 - **双向并行硬隔离**：同步“本次对话的改动”时仅提取本会话真实修改/提交（零编辑时主动提醒确认，绝不静默扫 `target..source` 兜底）；目标端仅读相关文件的最新快照与直接调用方，不泛扫并行提交历史，不碰无关脏文件。
 - **精炼透明交付**：随改动规模自适应输出篇幅，附可点击短文件名定位与真实测试状态（临时目录缺依赖跳测时如实说明并给出复跑命令；涉及复杂语义重写时提示可按需运行 [`/agent-review`](../agent-review/README.zh-CN.md)）。
+
+## 真实输出示例
+
+<details>
+<summary><strong>展开查看输出样例</strong> — 无冲突语义适配至隔离临时 worktree</summary>
+
+```markdown
+已同步 `feat/order-timeout` → `main`（隔离临时目录 `../orders-sync-main`，已基于本地缓存 `origin/main` 快进，未联网 fetch）：移植 1 项、目标已覆盖跳过 1 项｜验证：`pytest tests/test_timeout.py` 通过。
+
+- 按工程意图将幂等重试保护适配到 `main` 重构后的 `OrderClient.submit()`（`order_client.py:64-89`、`test_timeout.py:12-45`），原生接入 `RetryPolicy` 配置而非机械回放旧 `max_retries` 参数。
+- 跳过 `metrics.py` 超时计数改动：`main` 已在 `http_middleware.py:112` 统一埋点。
+- 本次涉及目标架构适配改写，提交前可按需对 `../orders-sync-main` 运行 `/agent-review` 做独立核查。
+
+[收尾确认卡]
+1. (Recommended) 提交本次同步改动到 `main` 并清理临时 worktree
+2. 保留未提交改动与临时 worktree，由我手动检查
+```
+
+</details>
 
 ## 安装
 

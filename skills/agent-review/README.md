@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Isolated read-only subagent** code and 3D call-graph regression review: strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), exits in **at most 3 crisp lines on `Pass`**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate when `P0`/`P1` blockers appear.
+> **Isolated read-only subagent** code and 3D call-graph regression review (`v2.3.0`): strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), exits in **at most 3 crisp lines on `Pass`**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate when `P0`/`P1` blockers appear. When installed via the Claude Code plugin, uses the bundled host-enforced read-only subagent ([`../../agents/agent-review.md`](../../agents/agent-review.md)) directly.
 
 ## The Problem
 
@@ -31,6 +31,36 @@ flowchart LR
 - **Contamination-free 3D audit**: Passes only objective scope and verbatim user requirements to the subagent; checks end-to-end closed loops, cross-boundary contracts, authz/concurrency guards, and AI silent-fallback traps across callers, callees, and shared peers (scaling down automatically for pure docs/CSS edits).
 - **High-signal delivery**: Clean `Pass` finishes in at most 3 lines with zero popups; confirmed `P0/P1/P2` defects include clickable `[file.ts](file:///...#L...)` links, concrete failure triggers, and fix directions while separating `[推测]` suspicions and unrun checks honestly.
 - **Proportional fix closure**: Opens a single fix card only when `P0`/`P1` blockers exist; verifies localized fixes via fast targeted checks and re-dispatches the subagent only for multi-file or architectural changes.
+
+## Example Output
+
+<details>
+<summary><strong>Preview real output</strong> — 3-line <code>Pass</code> vs. confirmed <code>P0/P1</code> regression report</summary>
+
+**Clean `Pass` (zero popups, ≤3 lines):**
+```markdown
+Verdict: Pass — audited `discount.ts` and verified all 3 upstream checkout/invoice callers plus shared currency rounding helpers remain compatible.
+Verification: Ran `pnpm test pricing` (18 passed) and `pnpm tsc --noEmit`.
+Blind spots: Not verified: no product spec provided for stacked promo-code precedence.
+```
+
+**Defect detected (`Changes Requested` + single fix card):**
+```markdown
+**Verdict**: Changes Requested (contains P0/P1 blockers) — `parseAmount()` now throws on empty string, breaking the batch CSV importer that reuses it.
+
+**Confirmed Issues**
+[#1] [P0] Shared helper change breaks sibling CSV import caller ("fix A, break B")
+- Location: `money.ts:41-53` → caller `csvImporter.ts:88`
+- Trigger & Impact: Blank optional discount cells pass `""` to `parseAmount()`; previously returned `0`, now throws `InvalidAmountError` and aborts the entire batch import.
+- Fix Direction: Guard blank optional cells in `csvImporter.ts:88` before calling `parseAmount()`, or accept `{ allowEmpty: true }` on the helper.
+
+**Blind Spots & Verification**
+- Ran `pnpm test checkout` (passed); Not verified: `csvImporter.test.ts` has no empty-cell case yet.
+
+[Single fix card: (Recommended) Fix all P0/P1 issues & verify / Include P2 / Keep as-is]
+```
+
+</details>
 
 ## Installation
 

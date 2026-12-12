@@ -1,0 +1,22 @@
+{
+  "name": "ainward-skills",
+  "version": "1.0.0",
+  "description": "Low-cognitive-load, codebase-grounded, sharply scoped Agent Skills for software engineering—plus a host-enforced read-only code review subagent.",
+  "author": {
+    "name": "Ainward",
+    "url": "https://github.com/lastxuanain"
+  },
+  "homepage": "https://github.com/lastxuanain/ainward-skills",
+  "repository": "https://github.com/lastxuanain/ainward-skills",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "code-review",
+    "plan-review",
+    "code-sync",
+    "repo-clean",
+    "worktree",
+    "frontend-craft",
+    "workflow"
+  ]
+}

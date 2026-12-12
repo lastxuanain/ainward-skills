@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.2.0"
+  version: "2.3.0"
 ---
 
 # Agent Review (全链路独立代码审查)
@@ -52,10 +52,13 @@ Part 2 plus `git status` before/after checks.
   2. Invoke `invoke_subagent` leaving `Workspace` unset / `"inherit"` so any
   sibling `<Target Workspace>` worktree stays readable via `read_file` and
   `git -C <Target Workspace>`.
-- **Claude Code**: spawn via the `Agent` tool, passing the Dispatch Packet and
-  Part 2. Pick, in order: a user-defined reviewer agent whose `tools` exclude
-  Edit/Write; the built-in read-only `Plan` type; otherwise the general-purpose
-  agent.
+- **Claude Code**: spawn via the `Agent` tool. When installed via the
+  `ainward-skills` plugin, prefer the bundled read-only `agent-review` subagent
+  (`agents/agent-review.md`, which disables `Write`/`Edit`/`NotebookEdit` at the
+  host level) and pass only the Dispatch Packet—no need to copy Part 2.
+  Otherwise pick, in order: a user-defined reviewer agent whose `tools` exclude
+  Edit/Write; the built-in read-only `Plan` type; or the general-purpose agent,
+  passing both the Dispatch Packet and Part 2.
 - **Codex / Cursor / OpenCode / other subagent hosts**: spawn a fresh subagent
   (`Task` or host equivalent) with the Dispatch Packet and Part 2, selecting a
   read-only sandbox/toolset when available; if the host exposes no subagent

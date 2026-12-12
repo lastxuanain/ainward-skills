@@ -27,6 +27,28 @@ flowchart LR
 - **5-State Async UX & CJK Forms**: Requires `Loading` (skeleton/`keepPreviousData`, no full-screen filter spinners), split `Empty` (`first-use CTA` vs `Clear Filters`), inline `Error` + `Retry` (never `catch -> return []`), `Overflow` (`min-w-0` + `truncate`), and `Pending` locks; enforces blur-delayed validation (`:user-invalid`), React/DOM CJK IME Enter guard (`(e.nativeEvent?.isComposing ?? e.isComposing) || e.keyCode === 229`), dirty-form leave protection, and `<button type="button">` / `<a href>` + `aria-label` semantics.
 - **Framework State Boundaries & Platform Delegation**: Enforces one-way `pages -> features -> ui` layers, server-cache vs. client-store separation, URL-synced filters/tabs/pagination, synchronous derived state (banning `useEffect` -> `setState` mirrors), and `AbortSignal` race guards; defers evolving HTML/CSS/DOM API details and browser fallbacks to installed web-platform skills (e.g. `modern-web-guidance`) while keeping a minimal offline native-primitive fallback (`<dialog>.showModal()`, `popover`, `@container`, `prefers-reduced-motion`).
 
+## Example Output
+
+<details>
+<summary><strong>Preview real output</strong> — proportional recon + 5-state B2B table & CJK IME form guardrails</summary>
+
+```markdown
+Prompt: Build the Orders list page with search, status filter, and a quick-note modal.
+
+Applied guardrails (grounded in repo tokens & `PageShell` / `DataTable` primitives):
+- Proportional recon: reused `PageShell`, `DataTable`, and centralized `ORDER_STATUS_TONE` map (`statusMap.ts:12`) instead of introducing new card chrome or a second icon library.
+- Layout & density (B2B compact): inline filter strip keeps the table above the fold; amount & timestamp columns right-aligned with `tabular-nums`; missing fields render muted `—`; `Dialog` (`≤5` fields) used for quick-note.
+- 5-state async completeness:
+  - Loading: initial skeleton matching row height + `keepPreviousData` on filter change (no full-screen spinner).
+  - Empty: distinct first-use CTA vs. zero-match `Clear Filters` button.
+  - Error: inline banner + `Retry` preserving active filters (never `catch { return []; }`).
+  - Overflow: `min-w-0` + `truncate` on customer email & order note cells.
+  - Pending: submit button locked (`aria-busy`) with fixed width during save.
+- CJK IME & state hygiene: quick-note Enter handler guards `(e.nativeEvent?.isComposing ?? e.isComposing) || e.keyCode === 229`; filter/page state synced to URL search params with `AbortSignal` on search queries.
+```
+
+</details>
+
 ## Installation
 
 ```bash

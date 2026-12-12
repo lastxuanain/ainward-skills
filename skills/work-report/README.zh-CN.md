@@ -32,6 +32,24 @@ flowchart LR
 - **坦白妥协与真实测试**：仅在存在临时绕行、硬编码或隐式假设时就地标出 `⚠️`（干净改动直接省略，不重复刷多遍汇总）；严格区分实跑通过与 `未验证：<原因>`。
 - **零弹窗收工 + 随口直改**：不弹任何确认卡、不刷机械尾注；如需调整某处实现，直接说明改法即可就地修改并跑靶向验证。
 
+## 真实输出示例
+
+<details>
+<summary><strong>展开查看输出样例</strong> — 一屏改动交底（含坦诚 <code>⚠️</code> 妥协与实测状态）</summary>
+
+```markdown
+已完成 — 共 2 块 / 4 个文件｜验证：`pnpm test auth` 通过，E2E 未验证｜⚠️ 1 项隐式假设
+
+#1 Token 并发刷新单飞锁 — `tokenClient.ts:34-79`、`authStore.ts:18-41`
+- 改了什么：将并发 401 触发的多次 refresh 请求合并为同一个在途 Promise，避免并发请求互相作废新下发的 refresh token。
+- ⚠️ 取舍与假设：在途锁仅限当前标签页生效（未通过 `BroadcastChannel` 跨标签页同步），多标签页同时过期仍可能并发刷新。
+- 验证情况：Ran `pnpm test auth` — 11 passed。
+
+#2 [配套] 补充 `RefreshState` 类型与单测 Mock（`authTypes.ts:9`、`authMocks.ts:44`）— 未验证：Playwright E2E 依赖本地测试库未启动。
+```
+
+</details>
+
 ## 安装
 
 使用 `npx skills add lastxuanain/ainward-skills --skill work-report -g` 全局安装，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)：

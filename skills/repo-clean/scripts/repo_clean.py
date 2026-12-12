@@ -40,6 +40,8 @@ LARGE_GIT_DIR_BYTES = 500 * 1024 * 1024
 MAX_IGNORED_DIR_WALK_FILES = 500
 MAX_FULL_HASH_BYTES = 16 * 1024 * 1024
 STALE_SNAPSHOT_MAX_AGE_SECONDS = 86400
+CODE_SYNC_MARKER_FILENAME = "ainward-code-sync.json"
+CODE_SYNC_MARKER_SCHEMA_VERSION = 1
 
 PROTECTED_BRANCH_EXACT = {"main", "master", "develop", "dev"}
 PROTECTED_BRANCH_GLOBS = ("release/*",)
@@ -865,6 +867,49 @@ def detect_worktree_remove_blockers(wt_path: str) -> List[str]:
     return blockers
 
 
+def read_code_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[str, Any]]:
+    """Fail-closed reader for a code-sync marker inside a linked worktree's private gitdir."""
+    gd_proc = run_git(wt_path, ["rev-parse", "--git-dir"])
+    if gd_proc.returncode != 0:
+        return None
+    raw_gd = gd_proc.stdout.strip()
+    if not raw_gd:
+        return None
+    wt_git_dir = realpath_str(raw_gd if os.path.isabs(raw_gd) else os.path.join(wt_path, raw_gd))
+    if wt_git_dir == git_common_dir:
+        return None
+    worktrees_admin_root = os.path.join(git_common_dir, "worktrees")
+    if not is_subpath(wt_git_dir, worktrees_admin_root):
+        return None
+    marker_path = os.path.join(wt_git_dir, CODE_SYNC_MARKER_FILENAME)
+    if not os.path.isfile(marker_path) or os.path.islink(marker_path):
+        return None
+    try:
+        with open(marker_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        marker_sha = sha256_path(marker_path)
+        marker_mtime = os.lstat(marker_path).st_mtime
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    if data.get("schema_version") != CODE_SYNC_MARKER_SCHEMA_VERSION or data.get("created_by") != "code-sync":
+        return None
+    recorded_path = data.get("worktree_path")
+    target_branch = data.get("target_branch")
+    if not isinstance(recorded_path, str) or not isinstance(target_branch, str) or not target_branch.strip():
+        return None
+    if realpath_str(recorded_path) != realpath_str(wt_path):
+        return None
+    return {
+        "path": marker_path,
+        "target_branch": target_branch,
+        "created_at": data.get("created_at"),
+        "sha256": marker_sha,
+        "mtime": marker_mtime,
+    }
+
+
 def inspect_worktree_state(
     ctx: Dict[str, Any],
     wt: Dict[str, Any],
@@ -913,10 +958,19 @@ def inspect_worktree_state(
             "unverifiable_reasons": [],
             "reasons": reasons,
             "remove_blockers": [],
+            "code_sync_carrier": False,
+            "code_sync_marker_sha256": None,
+            "code_sync_target_branch": None,
             "preview": {},
         }
 
     remove_blockers = detect_worktree_remove_blockers(wt_path)
+    sync_marker = read_code_sync_marker(wt_path, ctx["git_common_dir"])
+    is_code_sync_carrier = bool(
+        sync_marker is not None
+        and wt["branch"]
+        and wt["branch"] == sync_marker["target_branch"]
+    )
     status_proc = run_git(
         wt_path,
         ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
@@ -964,6 +1018,8 @@ def inspect_worktree_state(
     if b_info is not None:
         signals.append(("branch_reflog", b_info["reflog_ts"]))
         signals.append(("branch_commit", b_info["commit_ct"]))
+    if is_code_sync_carrier and sync_marker is not None:
+        signals.append(("code_sync_marker", sync_marker["mtime"]))
 
     idle, min_age, missing_signals = evaluate_idle(now, idle_seconds, signals)
     size_bytes = fast_dir_size_bytes(wt_path)
@@ -975,9 +1031,11 @@ def inspect_worktree_state(
     has_unique_ignored = len(ignored_info["unique_ignored"]) > 0 or ignored_info["unverifiable_ignored"]
 
     reasons: List[str] = []
-    if not is_dirty and idle and not has_unique_ignored and not remove_blockers and (detached_at_base or mounted_branch_green):
+    if not is_dirty and idle and not has_unique_ignored and not remove_blockers and (detached_at_base or mounted_branch_green or is_code_sync_carrier):
         zone = "green"
-        if detached_at_base:
+        if is_code_sync_carrier:
+            reasons.append("stale_code_sync_worktree")
+        elif detached_at_base:
             reasons.append("clean_detached_at_base")
         elif b_info and b_info["green_reason"]:
             reasons.append(f"clean_mounted_{b_info['green_reason']}")
@@ -985,6 +1043,8 @@ def inspect_worktree_state(
             reasons.append("has_identical_ignored_copies")
     else:
         zone = "yellow"
+        if is_code_sync_carrier:
+            reasons.append("stale_code_sync_worktree")
         if remove_blockers:
             reasons.append("contains_submodules")
         if is_dirty:
@@ -999,7 +1059,7 @@ def inspect_worktree_state(
             reasons.append("unverifiable_ignored_files")
         if wt["detached"] and not detached_at_base:
             reasons.append("detached_not_at_base")
-        if branch_name and not mounted_branch_green:
+        if branch_name and not mounted_branch_green and not is_code_sync_carrier:
             if b_info is None:
                 reasons.append("protected_branch_mounted")
             else:
@@ -1036,6 +1096,9 @@ def inspect_worktree_state(
         "unverifiable_ignored": ignored_info["unverifiable_ignored"],
         "unverifiable_reasons": ignored_info["unverifiable_reasons"],
         "remove_blockers": remove_blockers,
+        "code_sync_carrier": is_code_sync_carrier,
+        "code_sync_marker_sha256": sync_marker["sha256"] if (is_code_sync_carrier and sync_marker) else None,
+        "code_sync_target_branch": sync_marker["target_branch"] if (is_code_sync_carrier and sync_marker) else None,
         "reasons": reasons,
         "preview": preview,
     }
@@ -1639,6 +1702,8 @@ def build_scan_result(
                 "unique_ignored": state["unique_ignored"],
                 "unverifiable_ignored": state["unverifiable_ignored"],
                 "remove_blockers": state["remove_blockers"],
+                "code_sync_marker_sha256": state["code_sync_marker_sha256"],
+                "code_sync_target_branch": state["code_sync_target_branch"],
             },
             "details": {
                 "path": wt["path"],
@@ -1646,6 +1711,7 @@ def build_scan_result(
                 "detached": wt["detached"],
                 "prunable": bool(wt["prunable"] or not wt["exists"]),
                 "is_dirty": state["is_dirty"],
+                "code_sync_carrier": state["code_sync_carrier"],
                 "identical_ignored_paths": [x["path"] for x in state["identical_ignored"]],
                 "unique_ignored_paths": [x["path"] for x in state["unique_ignored"]],
                 "remove_blockers": state["remove_blockers"],
@@ -1941,6 +2007,15 @@ def verify_worktree_live(
         return False, "drifted: worktree HEAD changed since scan", None
     if live_wt["branch"] != fp["branch"]:
         return False, "drifted: worktree branch changed since scan", None
+
+    if fp.get("code_sync_marker_sha256") is not None:
+        live_marker = read_code_sync_marker(wt_path, ctx["git_common_dir"])
+        if (
+            live_marker is None
+            or live_marker["sha256"] != fp["code_sync_marker_sha256"]
+            or live_wt["branch"] != fp.get("code_sync_target_branch")
+        ):
+            return False, "drifted: code-sync marker changed or disappeared since scan", None
 
     live_blockers = detect_worktree_remove_blockers(wt_path)
     if live_blockers:

@@ -36,6 +36,36 @@ flowchart LR
   4. **可执行验收方案**：基于仓库真实脚本给出可复制命令与通过判据，无测试基建则写明具体 CLI/手动验证路径（**禁写「运行相关单测」空话**）。
 - **硬性编码前门禁**：完整计划未获确认前严格只读、不落盘 `PLAN*.md` 草稿、不弹多余确认卡（统一以 1 行平文提示收尾）。唯一例外：用户明确声明「不用等我确认」、零阻断分歧且无不可逆步骤；在宿主自带的计划模式（如 Claude Code plan mode）中，宿主的计划审批即视为确认。
 
+## 真实输出示例
+
+<details>
+<summary><strong>展开查看输出样例</strong> — 默认 1 轮收敛的四要素完整蓝图（含 XY 纠偏）</summary>
+
+```markdown
+**1. 本意、纠偏与边界**
+单次导出超 1 万条账单会撞到网关 30s 超时；目标是将 CSV 导出改为异步提交 + 状态轮询下载，且不改查询语义。
+- 现实纠偏：不必新引 Redis/BullMQ —— `jobs.ts:18-45` 已有基于 Postgres 的 `enqueueJob()` 异步队列（财务报表正在复用）→ 直接复用，避免新增基础设施依赖。
+- Non-Goals：不改 PDF 导出与账单筛选语法。
+
+**2. 全量改动文件与契约清单**
+- [修改] `exportRoutes.ts:24-61` — `POST /exports` 改为返回 `202 { jobId }`；新增租户隔离的 `GET /exports/:jobId`。
+- [新增] `invoiceExportJob.ts` — 生成 CSV 写对象存储并更新 `export_jobs.status`（`pending | ready | failed`）。
+- [修改] `exportRoutes.test.ts:12-88` — 补齐 `202` 入队、跨租户 `404` 与失败态断言。
+
+**3. 有序执行步骤与兜底**
+1. 新增 `invoiceExportJob.ts`，按 `(tenantId, requestHash)` 做幂等防重，异常显式落库为 `failed`（严禁静默吞错）。
+2. 修改 `exportRoutes.ts` 接入 `enqueueJob("invoice_export", ...)` 并在轮询接口校验租户归属。
+3. 补齐 `exportRoutes.test.ts` 正常流、跨租户越权与失败态单测。
+
+**4. 可执行验收方案**
+- `pnpm test exportRoutes.test.ts` — 5 条单测全绿。
+- `pnpm tsc --noEmit` — 零类型错误。
+
+确认即可按此计划实施，或直接指出微调点。
+```
+
+</details>
+
 ## 安装
 
 使用 `npx skills add lastxuanain/ainward-skills --skill plan-review -g` 全局安装，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)（详见[主仓库文档](../../README.zh-CN.md)）。

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Script-backed semantic cross-branch porting (`v3.0.0`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation, and allowlist-verified temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
+> Script-backed semantic cross-branch porting (`v3.1.0`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), and allowlist-verified temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
 
 ## Quick Trigger
 
@@ -25,9 +25,28 @@ flowchart LR
     E --> F["5. Proportional Summary (+ Optional code_sync.py finish)"]
 ```
 
-- **Deterministic Git shell + AI semantic porting**: [`scripts/code_sync.py`](scripts/code_sync.py) (zero third-party deps, requires `git` + `python3`) runs `sense` (`--no-optional-locks` so parallel worktree `.git/index` mtimes stay untouched), `prepare` (safe `merge --ff-only` / `git fetch .` fast-forward, dirty mounted worktree protection, stale sibling worktree collision guard, zero unprompted `git stash`), and `finish` (strict `--files` allowlist commit + non-`--force` temp-worktree removal).
+- **Deterministic Git shell + AI semantic porting**: [`scripts/code_sync.py`](scripts/code_sync.py) (zero third-party deps, requires `git` + `python3`) runs `sense` (`--no-optional-locks` so parallel worktree `.git/index` mtimes stay untouched), `prepare` (safe `merge --ff-only` / `git fetch .` fast-forward, dirty mounted worktree protection, stale sibling worktree collision guard with opt-in `--reuse-temp-worktree`, private-gitdir `ainward-code-sync.json` marker for `repo-clean` interop, zero unprompted `git stash`), and `finish` (strict `--files` allowlist commit + non-`--force` temp-worktree removal).
 - **Strict bidirectional isolation**: Session-scoped syncs extract **only** edits/commits authored in the current conversation (stopping cleanly if zero edits exist instead of scanning `target..source`); target inspection reads only the latest snapshot and direct callers/peers without browsing unrelated parallel commit logs or touching unrelated dirty files.
 - **Proportional, clickable delivery**: Scales output length to change size with compact clickable basename links and honest check outcomes—suggesting [`/agent-review`](../agent-review/README.md) in 1 line only when non-trivial semantic rewrites or skipped temp-worktree checks warrant independent verification.
+
+## Example Output
+
+<details>
+<summary><strong>Preview real output</strong> — conflict-free semantic port into isolated sibling worktree</summary>
+
+```markdown
+Synced `feat/order-timeout` → `main` (isolated temp worktree `../orders-sync-main`, fast-forwarded via cached `origin/main` — no `git fetch` run): 1 unit ported, 1 already covered | Checks: `pytest tests/test_timeout.py` passed.
+
+- Ported idempotent retry guard onto `main`'s refactored `OrderClient.submit()` (`order_client.py:64-89`, `test_timeout.py:12-45`), adapting to `main`'s `RetryPolicy` config instead of replaying the removed `max_retries` kwarg.
+- Skipped `metrics.py` timeout counter — `main` already records it inside `http_middleware.py:112`.
+- Non-trivial target rewrite applied; consider running `/agent-review` on `../orders-sync-main` if you want an independent check before committing.
+
+[Single closing card]
+1. (Recommended) Commit synced files on `main` and remove temporary worktree
+2. Keep uncommitted changes and temporary worktree for manual inspection
+```
+
+</details>
 
 ## Installation
 

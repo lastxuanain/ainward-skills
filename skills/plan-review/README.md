@@ -36,6 +36,36 @@ flowchart LR
   4. **Executable Verification Plan**: Exact copy-pasteable commands grounded in repo scripts + pass criteria, or explicit CLI/manual steps when no test harness exists (**bans vague `"run relevant tests"`**).
 - **Hard Pre-Code Stop**: Never edits code in the turn that first emits the complete plan, never drops unsolicited `PLAN*.md` files to disk, and stops with 1 plain-text line (`zero` sign-off popups). The only exception is an explicit "skip confirmation" waiver with zero blocking forks and no irreversible step; inside a host plan mode (e.g. Claude Code), the host's own plan approval counts as confirmation.
 
+## Example Output
+
+<details>
+<summary><strong>Preview real output</strong> — 1-turn self-contained blueprint with XY course correction</summary>
+
+```markdown
+**1. Intent, Course Correction & Non-Goals**
+Exporting >10k invoices hits the 30s gateway timeout; the goal is non-blocking async CSV export with status polling and download without changing SQL query semantics.
+- Reality check: adding Redis/BullMQ is unnecessary — `jobs.ts:18-45` already runs a Postgres-backed `enqueueJob()` worker used by billing reports → reuse `enqueueJob()` to avoid a new runtime dependency.
+- Non-Goals: no changes to PDF exports or invoice filter syntax.
+
+**2. Complete File & Contract Inventory**
+- [修改] `exportRoutes.ts:24-61` — `POST /exports` returns `202 { jobId }`; add tenant-scoped `GET /exports/:jobId`.
+- [新增] `invoiceExportJob.ts` — writes CSV to object storage and updates `export_jobs.status` (`pending | ready | failed`).
+- [修改] `exportRoutes.test.ts:12-88` — add `202` enqueue, cross-tenant `404`, and worker failure assertions.
+
+**3. Ordered Execution Steps & Safeguards**
+1. Create `invoiceExportJob.ts` keyed by `(tenantId, requestHash)` for idempotency; record failure reason explicitly on error (no silent fallback).
+2. Update `exportRoutes.ts` to call `enqueueJob("invoice_export", ...)` and enforce tenant ownership on `GET /exports/:jobId`.
+3. Extend `exportRoutes.test.ts` with happy-path, cross-tenant isolation, and failed-job coverage.
+
+**4. Executable Verification Plan**
+- `pnpm test exportRoutes.test.ts` — all 5 tests pass.
+- `pnpm tsc --noEmit` — zero TypeScript errors.
+
+Confirm to execute steps 1–3 as planned, or point out any tweaks.
+```
+
+</details>
+
 ## Installation
 
 Install globally via `npx skills add lastxuanain/ainward-skills --skill plan-review -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (see the [root README](../../README.md)).

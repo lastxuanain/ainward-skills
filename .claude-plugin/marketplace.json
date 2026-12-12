@@ -1,0 +1,36 @@
+{
+  "$schema": "https://anthropic.com/claude-code/marketplace.schema.json",
+  "name": "ainward-skills",
+  "description": "Official marketplace for Ainward Skills — low-cognitive-load, codebase-grounded Agent Skills and read-only review subagents.",
+  "owner": {
+    "name": "Ainward",
+    "url": "https://github.com/lastxuanain"
+  },
+  "plugins": [
+    {
+      "name": "ainward-skills",
+      "description": "Low-cognitive-load, codebase-grounded, sharply scoped Agent Skills for software engineering—plus a host-enforced read-only code review subagent.",
+      "version": "1.0.0",
+      "author": {
+        "name": "Ainward",
+        "url": "https://github.com/lastxuanain"
+      },
+      "source": "./",
+      "strict": true,
+      "category": "development",
+      "homepage": "https://github.com/lastxuanain/ainward-skills",
+      "repository": "https://github.com/lastxuanain/ainward-skills",
+      "license": "MIT",
+      "keywords": [
+        "agent-skills",
+        "code-review",
+        "plan-review",
+        "code-sync",
+        "repo-clean",
+        "worktree",
+        "frontend-craft",
+        "workflow"
+      ]
+    }
+  ]
+}

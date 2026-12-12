@@ -8,7 +8,7 @@ license: MIT
 compatibility: Requires git and python3 (3.8+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.1.0"
+  version: "3.2.0"
 ---
 
 # Repo Clean (低心智负担仓库与关联工作区清理)
@@ -69,10 +69,13 @@ items and clear user confirmation.
      unique/modified files or worktrees with initialized submodules route to
      `🟡`); classifies stashes as `🟢` only when empty (including staged index
      `stash@{n}^2`) or exact blob-OID matched across working tree, index
-     (`^2`), and untracked (`^3`) on `<base_branch>` or `HEAD`; routes
-     untouched branches, `*.swp`, and AI scratch docs (`PLAN*`, `docs/plans/`,
-     `.claude/plans/`, etc., deduplicated against registered Git worktrees) to
-     `🟡`.
+     (`^2`), and untracked (`^3`) on `<base_branch>` or `HEAD`; recognizes
+     clean, idle `code-sync` temp worktrees carrying a verified private-gitdir
+     marker as `🟢` (`stale_code_sync_worktree`, removing only the temp checkout
+     directory while keeping protected branches intact); routes unmarked legacy
+     `*-sync-*` checkouts, untouched branches, `*.swp`, and AI scratch docs
+     (`PLAN*`, `docs/plans/`, `.claude/plans/`, etc., deduplicated against
+     registered Git worktrees) to `🟡`.
 2. **Clean exit (`summary.total_candidates == 0`)**: confirm clean in 2 lines
    (mention optional `git fetch --prune` only if `repo.remotes` is non-empty;
    no question card).
@@ -92,7 +95,8 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
   *(append a 1-line passive tip only when `repo.git_dir_large_tip` is `true`)*.
 - **`🟢 确定安全（A 项）`** *(omit if `A = 0`)*: compact bullets (`#ID` + short
   name/link + notable size + 2–4 word reason; for worktrees with
-  `details.identical_ignored_paths`, note e.g. `含与主仓一致的 .env`).
+  `details.identical_ignored_paths`, note e.g. `含与主仓一致的 .env`; for
+  `details.code_sync_carrier == true`, note `code-sync 临时工作区，仅删目录不删分支`).
 - **`🟡 需拍板（B 项）`** *(omit if `B = 0`)*: 1 bullet per item
   (`#ID [类别] 名称 — 1 句内容摘要 → (推荐：删 / 留)`). For worktrees with
   `details.unique_ignored_paths`, name the files that will be preserved to
