@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Sync symlinks from skills/ into local coding agent skill directories (macOS Bash 3.2+ & Linux).
+# Sync symlinks from skills/ and hosts/<target>/agents/ into local coding agent directories (macOS Bash 3.2+ & Linux).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd -P)"
 SKILLS_ROOT="$REPO_ROOT/skills"
+HOSTS_ROOT="$REPO_ROOT/hosts"
 LOCAL_CONFIG="$REPO_ROOT/.link.local"
 KNOWN_TARGETS="antigravity claude codex opencode cursor"
 
 TARGETS_CSV=""; SKILLS_CSV=""; EXCLUDE_CSV=""
-PRUNE="false"; UNLINK="false"; DRY_RUN="false"; STATUS_ONLY="false"; USE_LOCAL="true"
+PRUNE="false"; UNLINK="false"; DRY_RUN="false"; STATUS_ONLY="false"; USE_LOCAL="true"; LINK_AGENTS="true"
 SEEN_CLI_EXCLUDE=0
 
 usage() {
@@ -20,6 +21,8 @@ Usage: ./scripts/link.sh [options]
                     explicit alias 'agents' (~/.agents/skills), or custom paths
   --skills <csv>    Skill names to include (default: all under skills/)
   --exclude <csv>   Skill names to skip (e.g. frontend-craft)
+  --with-agents     Sync host-native subagent adapters for selected skills (default)
+  --no-agents       Skip syncing host-native subagent adapters (claude/codex/opencode)
   --prune           Remove excluded repo symlinks (broken repo symlinks are always cleaned)
   --no-prune        Keep excluded repo symlinks
   --unlink          Remove all symlinks pointing into this repo from selected targets
@@ -44,6 +47,37 @@ target_dir_for() {
     "~/"*)       printf '%s/%s' "$HOME" "${1#~/}" ;;
     /*)          printf '%s' "$1" ;;
     *)           return 1 ;;
+  esac
+}
+
+agent_target_dir_for() {
+  case "$1" in
+    claude)   printf '%s/.claude/agents' "$HOME" ;;
+    codex)    printf '%s/.codex/agents' "$HOME" ;;
+    opencode) printf '%s/.config/opencode/agents' "$HOME" ;;
+    *)        return 1 ;;
+  esac
+}
+
+agent_source_dir_for() {
+  case "$1" in
+    claude)   printf '%s/claude/agents' "$HOSTS_ROOT" ;;
+    codex)    printf '%s/codex/agents' "$HOSTS_ROOT" ;;
+    opencode) printf '%s/opencode/agents' "$HOSTS_ROOT" ;;
+    *)        return 1 ;;
+  esac
+}
+
+warn_plugin_coexistence() {
+  case "$1" in
+    antigravity)
+      if [ -e "$HOME/.gemini/config/plugins/ainward-skills" ] || [ -L "$HOME/.gemini/config/plugins/ainward-skills" ]; then
+        echo "  NOTE    Antigravity plugin also exists at ~/.gemini/config/plugins/ainward-skills (already bundles skills + agents/agent-review.md); run --targets antigravity --unlink to avoid duplicate discovery"
+      fi ;;
+    claude)
+      if [ -f "$HOME/.claude/plugins/installed_plugins.json" ] && grep -q '"ainward-skills@' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null; then
+        echo "  NOTE    Claude Code plugin ainward-skills@* is also installed (bundles /ainward-skills:<skill> + ainward-skills:agent-review); run --targets claude --unlink to avoid duplicate registration"
+      fi ;;
   esac
 }
 
@@ -74,6 +108,11 @@ is_repo_symlink() {
   case "$(resolve_link_target "$1")" in "$SKILLS_ROOT"/*) return 0 ;; *) return 1 ;; esac
 }
 
+is_repo_agent_symlink() {
+  [ -L "$1" ] || return 1
+  case "$(resolve_link_target "$1")" in "$HOSTS_ROOT"/*) return 0 ;; *) return 1 ;; esac
+}
+
 load_local_config() {
   [ -f "$LOCAL_CONFIG" ] || return 0
   local line key val
@@ -90,6 +129,11 @@ load_local_config() {
         case "$val" in
           true|1|yes) PRUNE="true" ;; false|0|no) PRUNE="false" ;;
           *) echo "Error: invalid PRUNE value '$val' in $LOCAL_CONFIG" >&2; exit 1 ;;
+        esac ;;
+      AGENTS)
+        case "$val" in
+          true|1|yes) LINK_AGENTS="true" ;; false|0|no) LINK_AGENTS="false" ;;
+          *) echo "Error: invalid AGENTS value '$val' in $LOCAL_CONFIG" >&2; exit 1 ;;
         esac ;;
       *) echo "Warning: ignoring unknown key '$key' in $LOCAL_CONFIG" >&2 ;;
     esac
@@ -110,6 +154,8 @@ while [ $# -gt 0 ]; do
                    EXCLUDE_CSV="${EXCLUDE_CSV:+$EXCLUDE_CSV,}$2"; shift 2 ;;
     --exclude=*)   if [ "$SEEN_CLI_EXCLUDE" -eq 0 ]; then EXCLUDE_CSV=""; SEEN_CLI_EXCLUDE=1; fi
                    EXCLUDE_CSV="${EXCLUDE_CSV:+$EXCLUDE_CSV,}${1#--exclude=}"; shift ;;
+    --with-agents|--agents) LINK_AGENTS="true"; shift ;;
+    --no-agents)   LINK_AGENTS="false"; shift ;;
     --prune)       PRUNE="true"; shift ;;
     --no-prune)    PRUNE="false"; shift ;;
     --unlink)      UNLINK="true"; shift ;;
@@ -160,11 +206,13 @@ SELECTED_CSV=""
 for skill in "${SELECTED_SKILLS[@]+${SELECTED_SKILLS[@]}}"; do SELECTED_CSV="${SELECTED_CSV:+$SELECTED_CSV,}$skill"; done
 
 CNT_LINKED=0; CNT_OK=0; CNT_PRUNED=0; CNT_SKIPPED=0; CNT_MISSING=0
+AG_LINKED=0; AG_OK=0; AG_PRUNED=0; AG_SKIPPED=0; AG_MISSING=0; AG_SEEN=0
 prefix_dry=""; if [ "$DRY_RUN" = "true" ]; then prefix_dry="[dry-run] "; fi
 
 for target in "${TARGETS[@]}"; do
   tdir="$(target_dir_for "$target")"; echo "==> $target ($tdir)"
   if [ "$UNLINK" = "false" ]; then
+    warn_plugin_coexistence "$target"
     if [ "$STATUS_ONLY" = "false" ] && [ ! -d "$tdir" ]; then
       echo "  ${prefix_dry}MKDIR   $tdir"; if [ "$DRY_RUN" = "false" ]; then mkdir -p "$tdir"; fi
     fi
@@ -208,8 +256,84 @@ for target in "${TARGETS[@]}"; do
       fi
     done
   fi
+
+  # Optional host-native subagent adapters (claude/codex/opencode), coupled to selected skills.
+  adir="$(agent_target_dir_for "$target" 2>/dev/null || true)"
+  asrc_dir="$(agent_source_dir_for "$target" 2>/dev/null || true)"
+  if [ -n "$adir" ] && [ -n "$asrc_dir" ] && [ -d "$asrc_dir" ]; then
+    DESIRED_AGENTS_CSV=""
+    if [ "$UNLINK" = "false" ] && [ "$LINK_AGENTS" = "true" ]; then
+      DESIRED_AGENT_FILES=()
+      for af in "$asrc_dir"/*; do
+        [ -f "$af" ] || continue
+        aname="$(basename "$af")"
+        askill="${aname%.*}"
+        if csv_contains "$SELECTED_CSV" "$askill"; then
+          DESIRED_AGENT_FILES+=("$af")
+          DESIRED_AGENTS_CSV="${DESIRED_AGENTS_CSV:+$DESIRED_AGENTS_CSV,}$aname"
+        fi
+      done
+      if [ ${#DESIRED_AGENT_FILES[@]} -gt 0 ]; then
+        AG_SEEN=1
+        if [ "$STATUS_ONLY" = "false" ] && [ ! -d "$adir" ]; then
+          echo "  ${prefix_dry}MKDIR   $adir"; if [ "$DRY_RUN" = "false" ]; then mkdir -p "$adir"; fi
+        fi
+        for src in "${DESIRED_AGENT_FILES[@]}"; do
+          aname="$(basename "$src")"; dest="$adir/$aname"
+          if [ -L "$dest" ]; then
+            if [ "$(resolve_link_target "$dest")" = "$src" ] && [ -f "$dest" ]; then
+              if [ "$STATUS_ONLY" = "true" ]; then echo "  OK      agent:$aname -> $(readlink "$dest")"; else echo "  OK      agent:$aname"; fi
+              AG_OK=$((AG_OK + 1))
+            elif [ "$STATUS_ONLY" = "false" ] && is_repo_agent_symlink "$dest"; then
+              echo "  ${prefix_dry}RELINK  agent:$aname -> $src (was $(readlink "$dest"))"
+              if [ "$DRY_RUN" = "false" ]; then ln -sfn "$src" "$dest"; fi; AG_LINKED=$((AG_LINKED + 1))
+            else
+              if [ "$STATUS_ONLY" = "true" ]; then echo "  OTHER   agent:$aname -> $(readlink "$dest")"; else echo "  SKIP    agent:$aname (foreign symlink -> $(readlink "$dest"))"; fi
+              AG_SKIPPED=$((AG_SKIPPED + 1))
+            fi
+          elif [ -e "$dest" ]; then
+            if [ "$STATUS_ONLY" = "true" ]; then echo "  LOCAL   agent:$aname (non-symlink exists)"; else echo "  SKIP    agent:$aname (existing non-symlink at $dest)"; fi
+            AG_SKIPPED=$((AG_SKIPPED + 1))
+          elif [ "$STATUS_ONLY" = "true" ]; then
+            echo "  MISSING agent:$aname"; AG_MISSING=$((AG_MISSING + 1))
+          else
+            echo "  ${prefix_dry}LINK    agent:$aname -> $src"
+            if [ "$DRY_RUN" = "false" ]; then ln -s "$src" "$dest"; fi; AG_LINKED=$((AG_LINKED + 1))
+          fi
+        done
+      fi
+    fi
+    if [ -d "$adir" ]; then
+      for entry in "$adir"/*; do
+        is_repo_agent_symlink "$entry" || continue; ename="$(basename "$entry")"
+        AG_SEEN=1
+        if [ "$UNLINK" = "true" ]; then
+          echo "  ${prefix_dry}UNLINK  agent:$ename -> $(readlink "$entry")"
+          if [ "$DRY_RUN" = "false" ]; then rm "$entry"; fi; AG_PRUNED=$((AG_PRUNED + 1))
+        elif ! csv_contains "$DESIRED_AGENTS_CSV" "$ename"; then
+          if [ "$STATUS_ONLY" = "true" ]; then
+            echo "  STALE   agent:$ename -> $(readlink "$entry")"
+          elif [ ! -f "$entry" ] || [ "$PRUNE" = "true" ]; then
+            echo "  ${prefix_dry}PRUNE   agent:$ename -> $(readlink "$entry")"
+            if [ "$DRY_RUN" = "false" ]; then rm "$entry"; fi; AG_PRUNED=$((AG_PRUNED + 1))
+          fi
+        fi
+      done
+    fi
+  fi
 done
 
 echo ""
-if [ "$STATUS_ONLY" = "true" ]; then echo "Summary: ok=$CNT_OK missing=$CNT_MISSING other/local=$CNT_SKIPPED"
-else echo "Summary: linked=$CNT_LINKED ok=$CNT_OK pruned=$CNT_PRUNED skipped=$CNT_SKIPPED"; fi
+if [ "$STATUS_ONLY" = "true" ]; then
+  if [ "$AG_SEEN" -gt 0 ]; then
+    echo "Summary: ok=$CNT_OK missing=$CNT_MISSING other/local=$CNT_SKIPPED | agents: ok=$AG_OK missing=$AG_MISSING other/local=$AG_SKIPPED"
+  else
+    echo "Summary: ok=$CNT_OK missing=$CNT_MISSING other/local=$CNT_SKIPPED"
+  fi
+else
+  if [ "$AG_SEEN" -gt 0 ]; then
+    echo "Summary: linked=$CNT_LINKED ok=$CNT_OK pruned=$CNT_PRUNED skipped=$CNT_SKIPPED | agents: linked=$AG_LINKED ok=$AG_OK pruned=$AG_PRUNED skipped=$AG_SKIPPED"
+  else
+    echo "Summary: linked=$CNT_LINKED ok=$CNT_OK pruned=$CNT_PRUNED skipped=$CNT_SKIPPED"
+  fi
+fi

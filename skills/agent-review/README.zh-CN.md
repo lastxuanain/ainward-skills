@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 基于**独立只读子 Agent** 的全链路代码与三维调用图回归审查工作流（`v2.3.0`）：剥离写代码会话的确认偏见，沿上游调用方、下游副作用与横向公共复用排查「修 A 坏 B」与疑似漏改文件；无问题 **最多 3 行极简收工**，发现 `P0/P1` 阻断项带可点击 `[file.ts](file:///...#L...)` 证据直指要害并提供一键修复闭环。通过 Claude Code 插件安装时，默认直调内置的宿主级禁写子 Agent（[`../../agents/agent-review.md`](../../agents/agent-review.md)）。
+> 基于**独立只读子 Agent** 的全链路代码与三维调用图回归审查工作流（`v2.4.0`）：剥离写代码会话的确认偏见，沿上游调用方、下游副作用与横向公共复用排查「修 A 坏 B」与疑似漏改文件；无问题 **最多 3 行极简收工**，发现 `P0/P1` 阻断项带可点击 `[file.ts](file:///...#L...)` 证据直指要害并提供一键修复闭环。内置由 `SKILL.md` Part 2 单源同步的四宿主只读子 Agent 适配器：Antigravity（[`../../agents/agent-review.md`](../../agents/agent-review.md)）、Claude Code（[`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)）、Codex（[`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml)，OS 级 `read-only` 沙箱）与 OpenCode（[`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)）。
 
 ## 解决什么问题
 
@@ -28,7 +28,7 @@ flowchart LR
     D -- "存在 P0/P1 阻断项" --> F["单步确认卡：一键修复并验证 / 连同 P2 修复 / 暂不改"]
 ```
 
-- **零污染隔离与三维穿透**：仅向子 Agent 传递客观改动范围与原始需求原文；沿**上游入口、下游存储/接口、横向共享组件**核查全链路闭环、跨层契约一致、权限并发安全与反静默吞错（纯文档/样式微调自动裁剪重型维度）。
+- **零污染隔离与已确认验收契约**：仅向子 Agent 传递客观改动范围；若本会话存在用户已确认的计划/spec（如 `/plan-review`、宿主 plan mode 或外部 spec 文件），仅透传用户确认的验收契约（`Goal`、分叉结论、`Non-Goals` 与约定验收命令/标准，严格剥离实现步骤、作者理由与“测试通过”声明），否则退回逐字原始需求。明确反锚定原则：违背 `Non-Goals` 或偏离目标定为 `P1`，但计划绝非安全上限——仍独立排查三维上下游与横向复用，且只读安全边界永远优先于计划中的验收命令。
 - **极简高信噪比输出**：`Pass` 最多 3 行零弹窗收工；确证缺陷按 `P0/P1/P2` 附可点击 `[file.ts](file:///...#L...)` 锚点说明触发路径与修法，未证实怀疑严格归入 `[推测]` 盲区，绝不虚报测试通过。
 - **按需闭环修复**：仅在出现 `P0/P1` 阻断项时提供单步修复卡；局部小修直接靶向验证，仅跨文件/架构级修复才复派子 Agent 复审。
 
@@ -64,7 +64,7 @@ flowchart LR
 
 ## 安装
 
-使用 `npx skills add lastxuanain/ainward-skills --skill agent-review -g` 全局安装，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)：
+使用 `npx skills add lastxuanain/ainward-skills --skill agent-review -g` 全局安装，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)（同步软链 Claude Code / Codex / OpenCode 原生只读子 Agent；Antigravity 原生插件模式直接加载仓库根 `agents/agent-review.md`）：
 
 ```bash
 ./scripts/link.sh

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import pathlib
 import re
+import struct
 import unittest
 from typing import Any, Dict, List, Tuple
 
@@ -253,6 +254,10 @@ class SkillsLintTestCase(unittest.TestCase):
             "agent-review": [
                 "never modifies the repository",
                 "Contamination-Free Dispatch Packet",
+                "Approved Acceptance Contract",
+                "Non-Goals",
+                "Never treat an approved plan as a ceiling or safety shield",
+                "agreed verification commands",
                 "--no-optional-locks",
                 "[推测]",
                 "agents/agent-review.md",
@@ -312,6 +317,27 @@ class SkillsLintTestCase(unittest.TestCase):
         self.assertRegex(suite_ver, SEMVER_RE, f"Invalid Claude plugin version: {suite_ver!r}")
         self.assertEqual(claude_plugin.get("name"), "ainward-skills")
         self.assertEqual(claude_plugin.get("license"), "MIT")
+        claude_agents = claude_plugin.get("agents")
+        self.assertEqual(
+            claude_agents,
+            ["./hosts/claude/agents/agent-review.md"],
+            ".claude-plugin/plugin.json must explicitly redirect agents to ./hosts/claude/agents/agent-review.md",
+        )
+        for rel_agent in claude_agents:
+            self.assertTrue(rel_agent.startswith("./") and rel_agent.endswith(".md"))
+            self.assertTrue((REPO_ROOT / rel_agent[2:]).is_file(), f"Missing Claude agent file: {rel_agent}")
+
+        # Both plugin manifests must wire the shared square PNG icon meeting Claude/Antigravity limits.
+        self.assertEqual(claude_plugin.get("icon"), "./assets/icon.png")
+        self.assertEqual(agy_plugin.get("logo"), "assets/icon.png")
+        icon_path = REPO_ROOT / "assets" / "icon.png"
+        self.assertTrue(icon_path.is_file(), "Missing shared plugin icon assets/icon.png")
+        icon_bytes = icon_path.read_bytes()
+        self.assertLess(len(icon_bytes), 2 * 1024 * 1024, "assets/icon.png exceeds 2 MB limit")
+        self.assertTrue(icon_bytes.startswith(b"\x89PNG\r\n\x1a\n"), "assets/icon.png is not a valid PNG")
+        width, height = struct.unpack("!II", icon_bytes[16:24])
+        self.assertEqual(width, height, f"assets/icon.png must be square, got {width}x{height}")
+        self.assertTrue(512 <= width <= 2048, f"assets/icon.png size {width}x{height} outside 512..2048px")
 
         # Claude marketplace manifest must stay conflict-free with .claude-plugin/plugin.json.
         plugins = marketplace.get("plugins")
@@ -350,34 +376,81 @@ class SkillsLintTestCase(unittest.TestCase):
             )
 
     def test_readonly_reviewer_agent_and_charter_parity(self) -> None:
-        agent_path = REPO_ROOT / "agents" / "agent-review.md"
-        skill_path = SKILLS_DIR / "agent-review" / "SKILL.md"
-        self.assertTrue(agent_path.is_file(), "Missing bundled read-only subagent agents/agent-review.md")
+        import sys
 
-        afm, abody = parse_frontmatter(agent_path.read_text(encoding="utf-8"))
-        self.assertEqual(afm.get("name"), "agent-review")
-        tools = afm.get("tools", [])
-        disallowed = afm.get("disallowedTools", [])
-        self.assertIsInstance(tools, list)
-        self.assertIsInstance(disallowed, list)
-        for req_tool in ("Read", "Grep", "Glob", "Bash"):
-            self.assertIn(req_tool, tools)
-        for forbidden_tool in ("Write", "Edit", "NotebookEdit"):
-            self.assertNotIn(forbidden_tool, tools)
-            self.assertIn(forbidden_tool, disallowed)
+        scripts_dir = str(REPO_ROOT / "scripts")
+        if scripts_dir not in sys.path:
+            sys.path.insert(0, scripts_dir)
+        import sync_agents  # type: ignore
 
-        # Verify exact parity of Part 2 audit sections between SKILL.md and agents/agent-review.md.
-        skill_text = skill_path.read_text(encoding="utf-8")
-        marker = "### 1. Stack-Adaptive 3D Audit & Read-Only Boundary"
-        self.assertIn(marker, skill_text)
-        self.assertIn(marker, abody)
-        skill_charter_tail = skill_text.split(marker, 1)[1].strip()
-        agent_charter_tail = abody.split(marker, 1)[1].strip()
+        drifted, synced = sync_agents.sync_or_check(REPO_ROOT, check_only=True)
         self.assertEqual(
-            agent_charter_tail,
-            skill_charter_tail,
-            "agents/agent-review.md drifted from skills/agent-review/SKILL.md Part 2 charter",
+            drifted,
+            [],
+            f"Host agent adapters drifted from skills/agent-review/SKILL.md Part 2: {drifted} (run scripts/sync_agents.py)",
         )
+        self.assertEqual(len(synced), 4)
+
+        expected_charter = sync_agents.extract_part2_charter(SKILLS_DIR / "agent-review" / "SKILL.md")
+
+        # 1. Antigravity native plugin root: agents/agent-review.md
+        agy_path = REPO_ROOT / "agents" / "agent-review.md"
+        self.assertTrue(agy_path.is_file(), "Missing Antigravity subagent agents/agent-review.md")
+        afm, abody = parse_frontmatter(agy_path.read_text(encoding="utf-8"))
+        self.assertEqual(afm.get("name"), "agent-review")
+        self.assertEqual(afm.get("subagent"), "true")
+        self.assertEqual(afm.get("mainAgent"), "false")
+        agy_tools = afm.get("tools", [])
+        self.assertIsInstance(agy_tools, list)
+        for req_tool in ("read_file", "run_command", "manage_task"):
+            self.assertIn(req_tool, agy_tools)
+        for forbidden in ("write_file", "edit_file", "Read", "Bash", "Write", "Edit"):
+            self.assertNotIn(forbidden, agy_tools)
+        self.assertNotIn("disallowedTools", afm)
+        self.assertEqual(abody.strip(), expected_charter)
+
+        # 2. Claude Code adapter: hosts/claude/agents/agent-review.md
+        claude_path = REPO_ROOT / "hosts" / "claude" / "agents" / "agent-review.md"
+        self.assertTrue(claude_path.is_file(), "Missing Claude Code subagent hosts/claude/agents/agent-review.md")
+        cfm, cbody = parse_frontmatter(claude_path.read_text(encoding="utf-8"))
+        self.assertEqual(cfm.get("name"), "agent-review")
+        ctools = cfm.get("tools", [])
+        cdisallowed = cfm.get("disallowedTools", [])
+        self.assertIsInstance(ctools, list)
+        self.assertIsInstance(cdisallowed, list)
+        for req_tool in ("Read", "Grep", "Glob", "Bash"):
+            self.assertIn(req_tool, ctools)
+        for forbidden_tool in ("Write", "Edit", "NotebookEdit"):
+            self.assertNotIn(forbidden_tool, ctools)
+            self.assertIn(forbidden_tool, cdisallowed)
+        self.assertEqual(cbody.strip(), expected_charter)
+
+        # 3. Codex adapter: hosts/codex/agents/agent-review.toml (OS read-only sandbox)
+        codex_path = REPO_ROOT / "hosts" / "codex" / "agents" / "agent-review.toml"
+        self.assertTrue(codex_path.is_file(), "Missing Codex subagent hosts/codex/agents/agent-review.toml")
+        codex_raw = codex_path.read_text(encoding="utf-8")
+        try:
+            import tomllib  # Python 3.11+
+        except ImportError:
+            tomllib = None  # type: ignore
+        if tomllib is not None:
+            codex_cfg = tomllib.loads(codex_raw)
+            self.assertEqual(codex_cfg.get("name"), "agent-review")
+            self.assertEqual(codex_cfg.get("sandbox_mode"), "read-only")
+            self.assertEqual(codex_cfg.get("developer_instructions"), expected_charter)
+        else:
+            self.assertIn('name = "agent-review"', codex_raw)
+            self.assertIn('sandbox_mode = "read-only"', codex_raw)
+            self.assertIn("### 1. Stack-Adaptive 3D Audit & Read-Only Boundary", codex_raw)
+
+        # 4. OpenCode adapter: hosts/opencode/agents/agent-review.md (strict minimal keys)
+        oc_path = REPO_ROOT / "hosts" / "opencode" / "agents" / "agent-review.md"
+        self.assertTrue(oc_path.is_file(), "Missing OpenCode subagent hosts/opencode/agents/agent-review.md")
+        ofm, obody = parse_frontmatter(oc_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(ofm.keys()), {"description", "mode", "permission"})
+        self.assertEqual(ofm.get("mode"), "subagent")
+        self.assertEqual(ofm.get("permission"), {"edit": "deny", "task": "deny"})
+        self.assertEqual(obody.strip(), expected_charter)
 
 
 if __name__ == "__main__":

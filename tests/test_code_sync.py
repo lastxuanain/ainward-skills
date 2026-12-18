@@ -290,6 +290,179 @@ class CodeSyncTestCase(unittest.TestCase):
         )
         self.assertEqual(prot["error_code"], "protected_worktree")
 
+    def test_nested_new_directory_in_sense_and_finish_allowlist(self) -> None:
+        # Untracked file inside a brand-new nested directory must expand to exact file paths in sense
+        nested_src = self.repo / "drafts" / "sub" / "note.py"
+        nested_src.parent.mkdir(parents=True)
+        nested_src.write_text("n = 1\n", encoding="utf-8")
+
+        s_mounted = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        src_paths = [e["path"] for e in s_mounted["source_dirty_files"]]
+        tgt_paths = [e["path"] for e in s_mounted["target"]["mounted_worktree_dirty_files"]]
+        self.assertIn("drafts/sub/note.py", src_paths)
+        self.assertNotIn("drafts/", src_paths)
+        self.assertIn("drafts/sub/note.py", tgt_paths)
+        self.assertNotIn("drafts/", tgt_paths)
+
+        # Switch primary off main and prepare an isolated temp worktree for main
+        nested_src.unlink()
+        git(self.repo, "checkout", "-b", "feat/new-pkg")
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+
+        mod_file = temp_wt / "newpkg" / "sub" / "mod.py"
+        stray_file = temp_wt / "newpkg" / "sub" / "stray.py"
+        mod_file.parent.mkdir(parents=True)
+        mod_file.write_text("VALUE = 42\n", encoding="utf-8")
+        stray_file.write_text("STRAY = True\n", encoding="utf-8")
+
+        # Stray file inside the same new directory must be caught by exact relative path
+        refused = run_cli(
+            "finish",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--files",
+            "newpkg/sub/mod.py",
+            "--message",
+            "feat: add nested mod",
+            expect_rc=1,
+        )
+        self.assertEqual(refused["error_code"], "unexpected_dirty_files")
+        self.assertEqual(refused["details"]["unexpected_files"], ["newpkg/sub/stray.py"])
+        self.assertTrue(temp_wt.exists())
+
+        # Once stray is removed, committing the nested new-directory file succeeds cleanly
+        stray_file.unlink()
+        fin = run_cli(
+            "finish",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--files",
+            "newpkg/sub/mod.py",
+            "--message",
+            "feat: add nested mod",
+        )
+        self.assertEqual(fin["branch"], "main")
+        self.assertFalse(temp_wt.exists())
+        self.assertEqual(git(self.repo, "show", "main:newpkg/sub/mod.py").stdout, "VALUE = 42\n")
+
+    def test_finish_rename_into_new_directory_enforces_strict_allowlist(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/rename")
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+
+        # Staged rename via `git mv` into a new directory + follow-up unstaged edit (`RM` status)
+        (temp_wt / "pkg").mkdir()
+        git(temp_wt, "mv", "core.py", "pkg/core_v2.py")
+        (temp_wt / "pkg" / "core_v2.py").write_text("def run():\n    return 99\n", encoding="utf-8")
+
+        # Listing only the old path must refuse the unlisted new destination
+        miss_dst = run_cli(
+            "finish",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--files",
+            "core.py",
+            "--message",
+            "refactor: rename core",
+            expect_rc=1,
+        )
+        self.assertEqual(miss_dst["error_code"], "unexpected_dirty_files")
+        self.assertEqual(miss_dst["details"]["unexpected_files"], ["pkg/core_v2.py"])
+
+        # Listing only the new path must refuse the unlisted deleted source
+        miss_src = run_cli(
+            "finish",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--files",
+            "pkg/core_v2.py",
+            "--message",
+            "refactor: rename core",
+            expect_rc=1,
+        )
+        self.assertEqual(miss_src["error_code"], "unexpected_dirty_files")
+        self.assertEqual(miss_src["details"]["unexpected_files"], ["core.py"])
+
+        # Listing both old and new paths commits the rename + edit and removes temp worktree
+        fin = run_cli(
+            "finish",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--files",
+            "core.py,pkg/core_v2.py",
+            "--message",
+            "refactor: move core into pkg",
+        )
+        self.assertFalse(temp_wt.exists())
+        self.assertEqual(git(self.repo, "show", "main:pkg/core_v2.py").stdout, "def run():\n    return 99\n")
+        self.assertNotEqual(git(self.repo, "cat-file", "-e", "main:core.py", check=False).returncode, 0)
+
+        # Also verify pure staged deletion (`git rm`, status `D `) succeeds without pathspec failure
+        prep2 = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt2 = pathlib.Path(prep2["landing_path"])
+        git(temp_wt2, "rm", "pkg/core_v2.py")
+        fin2 = run_cli(
+            "finish",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt2),
+            "--files",
+            "pkg/core_v2.py",
+            "--message",
+            "refactor: remove core_v2",
+        )
+        self.assertFalse(temp_wt2.exists())
+        self.assertNotEqual(git(self.repo, "cat-file", "-e", "main:pkg/core_v2.py", check=False).returncode, 0)
+
+    def test_reuse_temp_worktree_refreshes_marker_and_preserves_unmarked_legacy(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/reuse")
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+
+        wt_git_dir = pathlib.Path(git(temp_wt, "rev-parse", "--git-dir").stdout.strip())
+        if not wt_git_dir.is_absolute():
+            wt_git_dir = (temp_wt / wt_git_dir).resolve()
+        marker_file = wt_git_dir / "ainward-code-sync.json"
+
+        orig_data = json.loads(marker_file.read_text(encoding="utf-8"))
+        old_ts = time.time() - 3600
+        os.utime(str(marker_file), (old_ts, old_ts))
+        before_mtime = os.stat(marker_file).st_mtime
+
+        reused = run_cli("prepare", "--repo", str(self.repo), "--target", "main", "--reuse-temp-worktree")
+        self.assertFalse(reused["created_temp_worktree"])
+        self.assertTrue(reused["reused_temp_worktree"])
+        self.assertTrue(reused["sync_marker_present"])
+
+        after_mtime = os.stat(marker_file).st_mtime
+        after_data = json.loads(marker_file.read_text(encoding="utf-8"))
+        self.assertGreater(after_mtime, before_mtime)
+        self.assertEqual(after_data["created_at"], orig_data["created_at"])
+        self.assertEqual(after_data["reuse_count"], 1)
+        self.assertIn("reused_at", after_data)
+        self.assertEqual(git(temp_wt, "status", "--porcelain").stdout.strip(), "")
+
+        # Unmarked legacy sibling *-sync-* worktree stays unmarked when reused
+        marker_file.unlink()
+        reused_legacy = run_cli("prepare", "--repo", str(self.repo), "--target", "main", "--reuse-temp-worktree")
+        self.assertTrue(reused_legacy["reused_temp_worktree"])
+        self.assertFalse(reused_legacy["sync_marker_present"])
+        self.assertFalse(marker_file.exists())
+
+        git(self.repo, "worktree", "remove", str(temp_wt))
+
 
 if __name__ == "__main__":
     unittest.main()

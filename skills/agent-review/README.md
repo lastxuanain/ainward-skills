@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Isolated read-only subagent** code and 3D call-graph regression review (`v2.3.0`): strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), exits in **at most 3 crisp lines on `Pass`**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate when `P0`/`P1` blockers appear. When installed via the Claude Code plugin, uses the bundled host-enforced read-only subagent ([`../../agents/agent-review.md`](../../agents/agent-review.md)) directly.
+> **Isolated read-only subagent** code and 3D call-graph regression review (`v2.4.0`): strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), exits in **at most 3 crisp lines on `Pass`**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate when `P0`/`P1` blockers appear. Ships SSOT-synced host-native read-only subagent adapters for Antigravity ([`../../agents/agent-review.md`](../../agents/agent-review.md)), Claude Code ([`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)), Codex ([`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml), OS-level `read-only` sandbox), and OpenCode ([`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)).
 
 ## The Problem
 
@@ -28,7 +28,7 @@ flowchart LR
     D -- "P0/P1 found" --> F["Single Action Card: Fix P0/P1 & Verify / Include P2 / Keep As-Is"]
 ```
 
-- **Contamination-free 3D audit**: Passes only objective scope and verbatim user requirements to the subagent; checks end-to-end closed loops, cross-boundary contracts, authz/concurrency guards, and AI silent-fallback traps across callers, callees, and shared peers (scaling down automatically for pure docs/CSS edits).
+- **Contamination-free 3D audit & approved acceptance contract**: Passes only objective scope and—when an approved plan/spec exists (e.g. from `/plan-review`, host plan mode, or an external spec file)—only the user-confirmed acceptance contract (`Goal`, settled fork decisions, explicit `Non-Goals`, and agreed verification commands/criteria, never implementation steps, author rationale, or "tests pass" claims), falling back to the verbatim user prompt otherwise. Treats the plan as a requirement floor rather than a safety ceiling (flagging `Non-Goal` violations as `P1` while still auditing 3D callers/callees/peers independently and skipping any agreed check that violates the read-only boundary).
 - **High-signal delivery**: Clean `Pass` finishes in at most 3 lines with zero popups; confirmed `P0/P1/P2` defects include clickable `[file.ts](file:///...#L...)` links, concrete failure triggers, and fix directions while separating `[推测]` suspicions and unrun checks honestly.
 - **Proportional fix closure**: Opens a single fix card only when `P0`/`P1` blockers exist; verifies localized fixes via fast targeted checks and re-dispatches the subagent only for multi-file or architectural changes.
 
@@ -64,7 +64,7 @@ Blind spots: Not verified: no product spec provided for stacked promo-code prece
 
 ## Installation
 
-Install globally via `npx skills add lastxuanain/ainward-skills --skill agent-review -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh):
+Install globally via `npx skills add lastxuanain/ainward-skills --skill agent-review -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (which also symlinks the host-native read-only subagent for Claude Code, Codex, and OpenCode; Antigravity loads root `agents/agent-review.md` via native plugin install):
 
 ```bash
 ./scripts/link.sh

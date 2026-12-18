@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Script-backed semantic cross-branch porting (`v3.1.0`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), and allowlist-verified temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
+> Script-backed semantic cross-branch porting (`v3.1.1`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), and allowlist-verified temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
 
 ## Quick Trigger
 

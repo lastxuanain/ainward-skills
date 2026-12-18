@@ -5,7 +5,7 @@ description: >-
   and scratch files. Triggers: /repo-clean, "repo clean", "clean workspace",
   "cleanup leftovers", "清理仓库", "清理工作区", "清理 worktree", "清理中间产物".
 license: MIT
-compatibility: Requires git and python3 (3.8+, standard library only; macOS and Linux)
+compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
   version: "3.2.0"

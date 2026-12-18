@@ -14,6 +14,7 @@ from typing import Dict, Optional
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 LINK_SCRIPT = REPO_ROOT / "scripts" / "link.sh"
 SKILLS_ROOT = REPO_ROOT / "skills"
+HOSTS_ROOT = REPO_ROOT / "hosts"
 
 
 class LinkScriptTestCase(unittest.TestCase):
@@ -160,6 +161,89 @@ class LinkScriptTestCase(unittest.TestCase):
         explicit = self.run_link("--no-local", "--targets", "agents", "--skills", "plan-review")
         self.assertIn("==> agents", explicit.stdout)
         self.assertTrue((self.fake_home / ".agents" / "skills" / "plan-review").is_symlink())
+
+    def test_host_subagent_sync_opt_out_safety_and_plugin_coexistence(self) -> None:
+        (self.fake_home / ".gemini" / "config").mkdir(parents=True)
+        (self.fake_home / ".claude" / "agents").mkdir(parents=True)
+        (self.fake_home / ".codex").mkdir(parents=True)
+        (self.fake_home / ".config" / "opencode" / "agents").mkdir(parents=True)
+
+        # Existing local non-symlink agent in OpenCode must be preserved; broken repo agent symlink cleaned.
+        local_oc = self.fake_home / ".config" / "opencode" / "agents" / "agent-review.md"
+        local_oc.write_text("# custom local opencode reviewer\n", encoding="utf-8")
+        broken_claude_agent = self.fake_home / ".claude" / "agents" / "removed-agent.md"
+        broken_claude_agent.symlink_to(HOSTS_ROOT / "claude" / "agents" / "removed-agent.md")
+
+        # Dry-run must not create ~/.codex/agents or mutate anything
+        dry = self.run_link("--no-local", "--dry-run")
+        self.assertIn("[dry-run] LINK    agent:agent-review.md", dry.stdout)
+        self.assertIn("[dry-run] LINK    agent:agent-review.toml", dry.stdout)
+        self.assertFalse((self.fake_home / ".codex" / "agents").exists())
+        self.assertTrue(broken_claude_agent.is_symlink())
+
+        # Real sync links Claude & Codex agents, skips local OpenCode file, prunes broken Claude link
+        res = self.run_link("--no-local")
+        claude_ag = self.fake_home / ".claude" / "agents" / "agent-review.md"
+        codex_ag = self.fake_home / ".codex" / "agents" / "agent-review.toml"
+        self.assertTrue(claude_ag.is_symlink())
+        self.assertEqual(claude_ag.resolve(), (HOSTS_ROOT / "claude" / "agents" / "agent-review.md").resolve())
+        self.assertTrue(codex_ag.is_symlink())
+        self.assertEqual(codex_ag.resolve(), (HOSTS_ROOT / "codex" / "agents" / "agent-review.toml").resolve())
+        self.assertFalse(broken_claude_agent.is_symlink())
+        self.assertIn("SKIP    agent:agent-review.md (existing non-symlink", res.stdout)
+        self.assertEqual(local_oc.read_text(encoding="utf-8"), "# custom local opencode reviewer\n")
+        self.assertFalse((self.fake_home / ".gemini" / "config" / "agents").exists())
+
+        # Excluding agent-review with --prune removes the coupled repo agent symlinks
+        res_ex = self.run_link("--no-local", "--exclude", "agent-review", "--prune")
+        self.assertIn("PRUNE   agent:agent-review.md", res_ex.stdout)
+        self.assertIn("PRUNE   agent:agent-review.toml", res_ex.stdout)
+        self.assertFalse(claude_ag.exists())
+        self.assertFalse(codex_ag.exists())
+        self.assertTrue(local_oc.is_file())
+
+        # Re-link, then opt out with --no-agents --prune
+        self.run_link("--no-local")
+        self.assertTrue(claude_ag.is_symlink())
+        res_noag = self.run_link("--no-local", "--no-agents", "--prune")
+        self.assertIn("PRUNE   agent:agent-review.md", res_noag.stdout)
+        self.assertFalse(claude_ag.exists())
+        self.assertFalse(codex_ag.exists())
+        self.assertTrue((self.fake_home / ".claude" / "skills" / "agent-review").is_symlink())
+
+        # Plugin coexistence NOTE appears in --status when native plugins are also present,
+        # and is suppressed during --unlink
+        (self.fake_home / ".gemini" / "config" / "plugins" / "ainward-skills").mkdir(parents=True)
+        (self.fake_home / ".claude" / "plugins").mkdir(parents=True)
+        (self.fake_home / ".claude" / "plugins" / "installed_plugins.json").write_text(
+            '{"plugins": {"ainward-skills@ainward-skills": []}}\n',
+            encoding="utf-8",
+        )
+        st = self.run_link("--no-local", "--status")
+        self.assertIn("NOTE    Antigravity plugin also exists", st.stdout)
+        self.assertIn("NOTE    Claude Code plugin ainward-skills@* is also installed", st.stdout)
+
+        # Re-link agents and verify --unlink removes both skills and repo agents while preserving local files
+        self.run_link("--no-local")
+        un = self.run_link("--no-local", "--unlink")
+        self.assertIn("UNLINK  agent:agent-review.md", un.stdout)
+        self.assertIn("UNLINK  agent:agent-review.toml", un.stdout)
+        self.assertNotIn("NOTE    Antigravity plugin", un.stdout)
+        self.assertFalse(claude_ag.exists())
+        self.assertFalse(codex_ag.exists())
+        self.assertTrue(local_oc.is_file())
+
+        # .link.local AGENTS=false suppresses agent symlinking
+        mirror = self.tmp_root / "mirror-agents-off"
+        (mirror / "scripts").mkdir(parents=True)
+        shutil.copy2(LINK_SCRIPT, mirror / "scripts" / "link.sh")
+        (mirror / "skills").symlink_to(SKILLS_ROOT)
+        (mirror / "hosts").symlink_to(HOSTS_ROOT)
+        (mirror / ".link.local").write_text("TARGETS=claude,codex\nAGENTS=false\n", encoding="utf-8")
+        self.run_link(script_path=mirror / "scripts" / "link.sh")
+        self.assertTrue((self.fake_home / ".claude" / "skills" / "agent-review").is_symlink())
+        self.assertFalse(claude_ag.exists())
+        self.assertFalse(codex_ag.exists())
 
 
 if __name__ == "__main__":

@@ -4,6 +4,52 @@ All notable suite-level milestones for **Ainward Skills** are documented in this
 
 Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.0.0`, while each individual skill under `skills/<name>/SKILL.md` continues to evolve its own `metadata.version` independently.
 
+## [1.1.0] - 2026-12-18
+
+Multi-host read-only subagent adapters across Antigravity, Claude Code, Codex, and OpenCode; contamination-free approved acceptance contract handoff in `agent-review`; deterministic `code_sync.py` edge-case fixes; shared plugin icon; and broadened Python `3.9+` CI matrix.
+
+### Skill Versions Included
+
+| Skill | Version | Highlights in `1.1.0` |
+|-------|---------|-----------------------|
+| `project-evolution` | `1.0.0` | Unchanged from `1.0.0` |
+| `plan-review` | `2.2.1` | Unchanged from `1.0.0` (remains zero-disk, standalone, and self-contained across `/compact`) |
+| `work-report` | `2.2.1` | Unchanged from `1.0.0` |
+| `agent-review` | `2.4.0` | 4-host SSOT read-only subagent adapters + zero-disk Approved Acceptance Contract handoff (`Goal`, fork decisions, `Non-Goals`, read-only-guarded verification commands, and anti-anchoring rules) |
+| `code-sync` | `3.1.1` | Expanded untracked nested directories in `sense`/`finish`, fixed staged rename/deletion `pathspec` staging, and refreshed `ainward-code-sync.json` marker on `--reuse-temp-worktree` |
+| `repo-clean` | `3.2.0` | Aligned `Python 3.9+` compatibility metadata and added cross-skill TOCTOU coverage for reused `code-sync` temp worktrees |
+| `frontend-craft` | `2.2.0` | Unchanged from `1.0.0` (kept bundled in the 7-in-1 suite) |
+
+### Added
+
+- **4-host SSOT read-only `agent-review` adapters (`scripts/sync_agents.py`)**:
+  - Generated and CI-verified (`--check`) 4 host-specific adapters from `skills/agent-review/SKILL.md` Part 2:
+    - Antigravity native plugin root: `agents/agent-review.md` (`subagent: true`, `mainAgent: false`, `tools: [read_file, run_command, manage_task]`, omitting `write_file`/`edit_file`).
+    - Claude Code plugin & standalone: `hosts/claude/agents/agent-review.md` (explicitly wired in `.claude-plugin/plugin.json` via `"agents"` override, disabling `Write`/`Edit`/`NotebookEdit`).
+    - Codex: `hosts/codex/agents/agent-review.toml` (OS-level `sandbox_mode = "read-only"`).
+    - OpenCode: `hosts/opencode/agents/agent-review.md` (`mode: subagent`, `permission: { edit: deny, task: deny }`).
+  - Upgraded `scripts/link.sh` to auto-sync host-native subagents (`~/.claude/agents/`, `~/.codex/agents/`, `~/.config/opencode/agents/`) coupled to `agent-review` selection (`--with-agents` / `--no-agents`, `.link.local` `AGENTS=true|false`, symmetric `--prune` / `--unlink` / `--status` / `--dry-run`, local file preservation, and plugin coexistence `NOTE` warnings for Antigravity and Claude Code).
+- **Contamination-free Approved Acceptance Contract in `agent-review` (`v2.4.0`)**:
+  - Skill-agnostic, zero-disk-file handoff in Part 1 Dispatch Packet: when an approved plan or spec exists (e.g. from `/plan-review`, host plan mode, or an external spec file), passes only the user-confirmed `Goal`, settled fork decisions, explicit `Non-Goals`, agreed verification commands/criteria, and explicit later user overrides—stripping implementation steps, author rationale, excuses, and `"tests pass"` claims.
+  - Updated Part 2 (and all 4 synced adapters) to grade `Non-Goal` violations and deviations from confirmed goals/fork decisions as `P1` (`P0` when breaking flows/security/data integrity), explicitly ban treating an approved plan as a safety shield or ceiling for 3D call-graph audits, and enforce read-only/fast-check boundaries over agreed verification commands (`Not verified: ...` when skipped).
+- **Shared plugin icon & CI matrix**:
+  - Added `assets/icon.png` (`512×512` square PNG) wired into both `plugin.json` (`logo`) and `.claude-plugin/plugin.json` (`icon`), validated in `tests/test_skills_lint.py`.
+  - Expanded `.github/workflows/ci.yml` to run `bash -n scripts/link.sh`, `python3 scripts/sync_agents.py --check`, and full `unittest` discovery across Ubuntu (`Python 3.9`, `3.12`, `3.13`) and macOS (`Python 3.12`).
+
+### Changed
+
+- Grounded the bilingual README `Verification & Evaluation` / `验证与评测体系` sections (clarifying `ainward-skillops` as a private external companion eval harness), documented accurate host read-only boundaries and Claude plugin namespacing, and removed unsupported symlink instructions for Antigravity native plugin installs.
+- Aligned `compatibility` frontmatter and script docstrings across `code-sync`, `repo-clean`, and `sync_agents.py` to `Python 3.9+`.
+
+### Fixed
+
+- **`code_sync.py` (`v3.1.1`)**:
+  - Added `--untracked-files=all` to `get_dirty_files()` so newly created nested directories expand to exact file paths in both `sense` and `finish`.
+  - Enforced `--files` allowlist verification on both destination `path` and renamed source `orig_path` in `finish`, and staged only entries with worktree changes (`??` or non-blank worktree status) so already-staged `git rm` (`D `) / `git mv` (`R `) deletions no longer crash with `pathspec did not match any files`.
+  - Refreshed existing `ainward-code-sync.json` marker metadata (`mtime`, `reused_at`, incremented `reuse_count`, preserving `created_at`) on `--reuse-temp-worktree` so `repo-clean` correctly detects drift and fresh activity while leaving legacy unmarked worktrees untouched.
+
+---
+
 ## [1.0.0] - 2026-12-12
 
 First formal suite release packaging all 7 skills, deterministic Git helper scripts, native host plugins, and automated lint/regression gates into one cohesive distribution.

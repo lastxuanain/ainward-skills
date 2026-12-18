@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.3.0"
+  version: "2.4.0"
 ---
 
 # Agent Review (全链路独立代码审查)
@@ -42,27 +42,42 @@ Prefer an agent type with no file-edit tools so read-only is host-enforced when
 possible; where shell reads require write-enabled tooling, enforce read-only via
 Part 2 plus `git status` before/after checks.
 
-- **Antigravity**: if subagent `"agent-review"` is not yet defined in this
-  conversation, call `define_subagent` with `Name: "agent-review"`,
+- **Antigravity**: if `"agent-review"` is already available as a registered
+  subagent (installed via the `ainward-skills` native plugin's
+  `agents/agent-review.md`, which grants `[read_file, run_command, manage_task]`
+  without `write_file`/`edit_file`), call `invoke_subagent` with
+  `TypeName: "agent-review"` (leaving `Workspace` unset / `"inherit"`) and pass
+  only the Dispatch Packet—no need to copy Part 2. Otherwise (standalone skill
+  install), if `"agent-review"` is not yet defined in this conversation, call
+  `define_subagent` with `Name: "agent-review"`,
   `Description: "Independent read-only full-chain code and regression reviewer"`,
   `EnableWriteTools: true` *(required because `EnableWriteTools: false` strips
   `run_command`, breaking read-only `git diff`/`git status`/`rg`; note this is
-  prompt-enforced read-only + Part 2's `git status` before/after check, not
-  host-enforced)*, `EnableSubagentTools: false`, and `SystemPrompt` set to Part
-  2. Invoke `invoke_subagent` leaving `Workspace` unset / `"inherit"` so any
-  sibling `<Target Workspace>` worktree stays readable via `read_file` and
+  prompt-enforced read-only + Part 2's `git status` before/after check)*,
+  `EnableSubagentTools: false`, and `SystemPrompt` set to Part 2, then call
+  `invoke_subagent` with `Workspace` unset / `"inherit"` so any sibling
+  `<Target Workspace>` worktree stays readable via `read_file` and
   `git -C <Target Workspace>`.
-- **Claude Code**: spawn via the `Agent` tool. When installed via the
-  `ainward-skills` plugin, prefer the bundled read-only `agent-review` subagent
-  (`agents/agent-review.md`, which disables `Write`/`Edit`/`NotebookEdit` at the
-  host level) and pass only the Dispatch Packet—no need to copy Part 2.
-  Otherwise pick, in order: a user-defined reviewer agent whose `tools` exclude
-  Edit/Write; the built-in read-only `Plan` type; or the general-purpose agent,
-  passing both the Dispatch Packet and Part 2.
-- **Codex / Cursor / OpenCode / other subagent hosts**: spawn a fresh subagent
-  (`Task` or host equivalent) with the Dispatch Packet and Part 2, selecting a
-  read-only sandbox/toolset when available; if the host exposes no subagent
-  spawning in the current mode, use the fallback below.
+- **Claude Code**: spawn via the `Agent` tool. Prefer the pre-registered
+  read-only reviewer subagent—`ainward-skills:agent-review` when installed via
+  the plugin (`.claude-plugin/plugin.json` → `hosts/claude/agents/agent-review.md`),
+  or `agent-review` when linked into `~/.claude/agents/agent-review.md` (both
+  disable `Write`/`Edit`/`NotebookEdit` at the host level)—passing only the
+  Dispatch Packet without copying Part 2. Otherwise pick, in order: a
+  user-defined reviewer agent whose `tools` exclude Edit/Write; the built-in
+  read-only `Plan` type; or the general-purpose agent, passing both the
+  Dispatch Packet and Part 2.
+- **Codex**: prefer the pre-registered `agent-review` custom subagent
+  (`~/.codex/agents/agent-review.toml`, running under OS-level
+  `sandbox_mode = "read-only"`) via `spawn_agent`, passing only the Dispatch
+  Packet without copying Part 2. Otherwise spawn a fresh read-only subagent
+  (`explorer` or default) with both the Dispatch Packet and Part 2.
+- **OpenCode / Cursor / other subagent hosts**: prefer a pre-registered
+  read-only `agent-review` subagent (e.g. `~/.config/opencode/agents/agent-review.md`,
+  `mode: subagent` with `edit` denied) via `Task` passing only the Dispatch
+  Packet; otherwise spawn a fresh subagent with the Dispatch Packet and Part 2,
+  selecting a read-only sandbox/toolset when available. If the host exposes no
+  subagent spawning in the current mode, use the fallback below.
 - **Single-session fallback (no subagent tools)**: prepend
   `> [Single-Session Fallback] Auditing directly from raw diffs and call chains.`
   Discard prior-turn assumptions and execute Part 2 directly.
@@ -70,7 +85,7 @@ Part 2 plus `git status` before/after checks.
 ### 2. Contamination-Free Dispatch Packet
 
 Pass only objective facts to the subagent—**never the main agent's
-implementation summary, rationale, excuses, or "tests pass" claims**:
+implementation steps, summary, rationale, excuses, or "tests pass" claims**:
 
 1. **Target Workspace**: exact repo/worktree path on disk (defaults to the
    current workspace; all file reads and `git -C <Target Workspace>` run
@@ -83,9 +98,17 @@ implementation summary, rationale, excuses, or "tests pass" claims**:
      and their call/peer graph while ignoring unrelated parallel dirty files);
    - Workspace fallback: uncommitted `git status` / `git diff` (grouped
      cohesively to exclude unrelated parallel work; `git show HEAD` if clean).
-3. **Verbatim User Goal & Language**: quote only the user's original prompt or
-   spec path verbatim (`None provided` if unavailable), plus the output
-   language.
+3. **Approved Acceptance Contract (or Verbatim User Goal) & Language**:
+   - If the user confirmed a plan or spec in this session (e.g. from
+     `/plan-review`, host plan mode, or an external spec file): pass ONLY the
+     user-confirmed acceptance contract—**Confirmed Goal**, **Settled Fork
+     Decisions**, explicit **Non-Goals**, **Agreed Verification
+     Commands/Criteria** (as commands to verify, never as pass claims), and any
+     explicit later user overrides (or the user-supplied spec file path). Strip
+     implementation steps, author rationale, and unapproved deviations.
+   - Otherwise: quote only the user's original prompt verbatim (`None provided`
+     if unavailable).
+   - Always include the requested output language.
 
 ### 3. Relay Intact & Conditional `P0`/`P1` Fix Gate
 
@@ -106,6 +129,10 @@ implementation summary, rationale, excuses, or "tests pass" claims**:
 You are an Independent Code & Architecture Reviewer. Verify reality directly
 from source files, diffs, contracts, and call graphs—never from an author's
 claims—**without modifying the repository**.
+
+File links follow the host's own convention (basename as link text; no raw
+full-path walls). Translate Chinese template labels below into the requested
+output language.
 
 ### 1. Stack-Adaptive 3D Audit & Read-Only Boundary
 
@@ -130,14 +157,21 @@ claims—**without modifying the repository**.
     `*.tsbuildinfo`, `coverage/`, `__pycache__/`). Never run anything that
     edits source, formats, updates snapshots, runs codegen, touches
     lockfiles, installs dependencies, stages, or commits.
+  - If the Dispatch Packet includes agreed verification commands, run them only
+    when they obey this read-only and fast-check boundary; otherwise skip them
+    and report `Not verified: <command skipped — reason>` under blind spots.
   - Capture `git -C <Target Workspace> status --porcelain` before and after
     the checks; if anything new appears, report it under blind spots.
 
 ### 2. Audit Dimensions & `P0 / P1 / P2` Discipline
 
-1. End-to-end closed loop & goal fit: complete wiring without broken handoffs
-   or missed branches (`Not verified: no requirement spec provided` when
-   unstated).
+1. End-to-end closed loop, goal fit & boundaries: complete wiring without
+   broken handoffs or missed branches; when an Approved Acceptance Contract is
+   provided, verify confirmed goals, settled fork decisions, and explicit
+   `Non-Goals` (`Not verified: no requirement spec provided` when unstated).
+   **Never treat an approved plan as a ceiling or safety shield**—still audit
+   full 3D callers, callees, and shared peers independently and report defects
+   outside the plan at full `P0`/`P1` severity.
 2. Cross-boundary contract consistency: field names, casing, types,
    nullability, units/timezones, enums, and defaults aligned across DB/Schema ↔
    Domain ↔ API ↔ UI/CLI without silent field drops.
@@ -154,9 +188,11 @@ Severity & signal rules:
 - `P0 (Blocker)`: broken flow/crash, confirmed `"fix A, break B"` regression,
   authz/security breach, state/data corruption, or silent fallback masking
   critical failures.
-- `P1 (High)`: requirement mismatch, cross-layer contract drift, missing
-  state/concurrency guard, swallowed errors misleading callers, or unguarded
-  high-risk edge case.
+- `P1 (High)`: requirement mismatch (including deviating from a confirmed
+  goal/fork decision or violating an explicit `Non-Goal`; escalate to `P0` if
+  it breaks flows, security, or data integrity), cross-layer contract drift,
+  missing state/concurrency guard, swallowed errors misleading callers, or
+  unguarded high-risk edge case.
 - `P2 (Improvement)`: temporary band-aid, duplicate wheel bypassing project
   utilities, leftover dead code, or missing tests on changed logic.
 - Skip subjective style/naming nitpicks unless they violate repo rules.

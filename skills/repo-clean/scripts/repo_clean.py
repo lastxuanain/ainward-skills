@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic scanner and safe cleaner for the repo-clean Agent Skill.
 
-Zero third-party dependencies (Python 3.8+ standard library only).
+Zero third-party dependencies (Python 3.9+ standard library only).
 Supports macOS and Linux.
 
 Subcommands:

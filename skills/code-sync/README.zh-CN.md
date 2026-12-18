@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 脚本驱动的语义化跨分支移植流（`v3.1.0`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）与白名单校验提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
+> 脚本驱动的语义化跨分支移植流（`v3.1.1`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）与白名单校验提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
 
 ## 快速触发
 

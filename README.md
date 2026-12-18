@@ -24,7 +24,7 @@ flowchart LR
 | **[project-evolution](skills/project-evolution/README.md)** | Open-ended, minimal-constraint partner for continuous project evolution (any domain)—proactively surfaces unseen problems, latent needs, cross-cutting links, and high-value opportunities, or challenges and expands user ideas from real evidence and whole-project value, pausing only at important decisions or substantive changes. | `/project-evolution`, `"what am I missing"`, `"explore this idea"`, `"项目演进"`, `"审视项目"`, `"拓展想法"` | [Docs →](skills/project-evolution/README.md) |
 | **[plan-review](skills/plan-review/README.md)** | Reads the real codebase first, restates the root problem and goal in 2–3 plain sentences (exposing XY mismatches with code links), asks only true blocking forks, and delivers a self-contained complete execution plan (file/contract inventory, ordered steps `1..N`, runnable verification). | `/plan-review`, `"plan review"`, `"align requirements"`, `"in-your-own-words"`, `"方案评审"`, `"需求纠偏"` | [Docs →](skills/plan-review/README.md) |
 | **[work-report](skills/work-report/README.md)** | Delivers a single-screen functional walkthrough of completed changes with clickable file-line links, candid `⚠️` shortcuts/assumptions, and real verification status. | `/work-report`, `"work report"`, `"walk me through the changes"`, `"brief me on the changes"`, `"向我汇报"` | [Docs →](skills/work-report/README.md) |
-| **[agent-review](skills/agent-review/README.md)** | Dispatches an unbiased read-only subagent across upstream callers, downstream side effects, and shared peers (`"fix A, break B"`), finishing in 3 lines on `Pass` or offering a 1-click `P0/P1` fix loop (includes host-enforced read-only `agents/agent-review.md` when installed as a plugin). | `/agent-review`, `"agent review"`, `"independent review"`, `"review my changes"`, `"审查一下"`, `"独立审查"` | [Docs →](skills/agent-review/README.md) |
+| **[agent-review](skills/agent-review/README.md)** | Dispatches an unbiased read-only subagent across upstream callers, downstream side effects, and shared peers (`"fix A, break B"`), consuming only user-confirmed acceptance contracts (`Goal`, fork decisions, `Non-Goals`, verification commands) without author rationale, finishing in 3 lines on `Pass` or offering a 1-click `P0/P1` fix loop—backed by host-native read-only subagent adapters for Antigravity, Claude Code, Codex (`read-only` OS sandbox), and OpenCode. | `/agent-review`, `"agent review"`, `"independent review"`, `"review my changes"`, `"审查一下"`, `"独立审查"` | [Docs →](skills/agent-review/README.md) |
 | **[code-sync](skills/code-sync/README.md)** | Script-backed semantic branch porting—offloading `--no-optional-locks` sensing, safe fast-forward/isolated `worktree` preparation (with private-gitdir markers for `repo-clean`), and allowlist-verified commits to Python 3 while adapting changes to target architecture by engineering intent. | `/code-sync`, `"code sync"`, `"sync to branch"`, `"port changes to"`, `"semantic merge"`, `"代码同步"` | [Docs →](skills/code-sync/README.md) |
 | **[repo-clean](skills/repo-clean/README.md)** | Script-backed offline cleanup across repo and linked `worktree` checkouts—running deterministic SHA-256 `.env` checks, verified `code-sync` temp-worktree cleanup, idle-time math, and TOCTOU-verified deletions via Python 3 while pre-bundling bounded previews for 1-line `🟡` AI calls, backed by OS Trash / out-of-repo backup and Commit SHA recovery. | `/repo-clean`, `"repo clean"`, `"clean workspace"`, `"cleanup leftovers"`, `"清理仓库"`, `"清理工作区"` | [Docs →](skills/repo-clean/README.md) |
 
@@ -123,27 +123,35 @@ npx skills update   # Pull updates later
 ```bash
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 
-# Auto-detect installed agents (Antigravity, Claude Code, Codex, OpenCode, Cursor) and symlink all skills
+# Auto-detect installed agents (Antigravity, Claude Code, Codex, OpenCode, Cursor)
+# and symlink all skills + host-native read-only agent-review adapters (Claude/Codex/OpenCode)
 ~/ainward-skills/scripts/link.sh
 
-# Backend/infra-only setups can exclude frontend-craft, link specific skills, or inspect status
+# Backend/infra-only setups can exclude frontend-craft, skip subagent adapters, link subsets, or inspect status
 ~/ainward-skills/scripts/link.sh --exclude frontend-craft --prune
+~/ainward-skills/scripts/link.sh --no-agents --prune
 ~/ainward-skills/scripts/link.sh --skills plan-review,agent-review,code-sync
 ~/ainward-skills/scripts/link.sh --status
 ```
 
+When `agent-review` is selected, `link.sh` also links host-native read-only reviewer adapters into `~/.claude/agents/agent-review.md` (disabling `Write`/`Edit`/`NotebookEdit`), `~/.codex/agents/agent-review.toml` (OS-level `sandbox_mode = "read-only"`), and `~/.config/opencode/agents/agent-review.md` (`mode: subagent`, `permission: { edit: deny, task: deny }`), while preserving any existing local files or foreign symlinks.
+
 ### Option 3: Native Plugin Install (Claude Code & Antigravity)
 
-Installs all 7 skills as a single versioned plugin bundle—and in Claude Code also registers the bundled host-enforced read-only `agent-review` subagent ([`agents/agent-review.md`](agents/agent-review.md), disabling `Write`/`Edit`/`NotebookEdit`):
+Installs all 7 skills plus a host-native read-only `agent-review` subagent (disabling file-edit tools while retaining shell access for read-only `git diff`/checks, guarded by Part 2 + `git status` before/after verification):
+- **Claude Code** registers [`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md) (via `.claude-plugin/plugin.json`'s `agents` override, disabling `Write`/`Edit`/`NotebookEdit`); plugin skills and subagents are namespaced as `/ainward-skills:<skill>` and `ainward-skills:agent-review`.
+- **Antigravity** loads root [`agents/agent-review.md`](agents/agent-review.md) (`subagent: true`, `mainAgent: false`, `tools: [read_file, run_command, manage_task]` — omitting `write_file`/`edit_file`).
 
 ```bash
 # Claude Code: register marketplace & install plugin
 /plugin marketplace add lastxuanain/ainward-skills
 /plugin install ainward-skills@ainward-skills
 
-# Antigravity: clone or symlink the repo root (contains plugin.json) into ~/.gemini/config/plugins/ainward-skills
+# Antigravity: clone the repo root (real directory containing plugin.json; symlinks under plugins/ are not discovered)
 git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plugins/ainward-skills
 ```
+
+> **Avoid double-loading:** If migrating a host from Option 2 (`link.sh`) to Option 3 (Native Plugin), run `./scripts/link.sh --targets <claude|antigravity> --unlink` so skills and subagents are not discovered twice.
 
 ---
 
@@ -155,16 +163,32 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plu
 
 ---
 
+## Verification & Evaluation
+
+Quality is guarded by two complementary layers:
+
+- **In-Repo Reproducible Gate (`tests/` + CI)**: Zero-dependency Python tests (`python3 -m unittest discover -s tests -v`), `bash -n scripts/link.sh`, and `python3 scripts/sync_agents.py --check` run in GitHub Actions across `ubuntu-latest` (Python `3.9`, `3.12`, `3.13`) and `macos-latest` (`3.12`), covering `code_sync.py` & `repo_clean.py` Git/marker/TOCTOU safety, `scripts/link.sh` skill/subagent sync, Agent Skills spec compliance, prompt description budget, bilingual doc parity, icon constraints, and 4-host `agent-review` charter parity—paired with pre-release host checks (`claude plugin validate . --strict --profile directory`, `agy plugin validate . --strict`) and the on-demand [tests/behavioral_smoke.md](tests/behavioral_smoke.md) checklist.
+- **External Live-Host Eval Harness (`ainward-skillops`, maintained privately outside this repo)**: Isolated baseline vs. with-skill A/B experiments run against real hosts (OpenCode, DeepSeek Harness, Claude Code, and Codex) to track ITT / per-protocol uplift, natural activation rates, token/latency cost, standalone vs. native subagent delivery, and multi-branch/worktree `git-workflows` compliance before shipping prompt or script changes. External contributors can verify all deterministic contracts directly via the in-repo gate above.
+
+---
+
 ## Repository Structure & License
 
 ```text
 ainward-skills/
 ├── .claude-plugin/         # Claude Code plugin & marketplace manifests (plugin.json, marketplace.json)
 ├── plugin.json             # Antigravity native plugin manifest
+├── assets/
+│   └── icon.png            # Shared 512x512 plugin icon (Claude Code directory & Antigravity)
 ├── agents/
-│   └── agent-review.md     # Host-enforced read-only code review subagent (Claude Code plugin)
+│   └── agent-review.md     # Antigravity native read-only review subagent (synced from SKILL.md Part 2)
+├── hosts/
+│   ├── claude/agents/      # Claude Code read-only review subagent (plugin override & ~/.claude/agents/)
+│   ├── codex/agents/       # Codex read-only review subagent TOML (OS read-only sandbox, ~/.codex/agents/)
+│   └── opencode/agents/    # OpenCode read-only review subagent (~/.config/opencode/agents/)
 ├── scripts/
-│   └── link.sh             # Multi-agent symlink sync, filtering & stale-link cleanup
+│   ├── link.sh             # Multi-agent skill & host-subagent symlink sync, filtering & cleanup
+│   └── sync_agents.py      # SSOT generator/checker syncing all 4 host adapters from SKILL.md Part 2
 ├── skills/
 │   └── <skill-name>/
 │       ├── SKILL.md        # Concise core agent instructions

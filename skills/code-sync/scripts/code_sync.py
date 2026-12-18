@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Deterministic Git state sensing and safe worktree lifecycle helper for code-sync.
 
-Zero third-party dependencies (Python 3.8+ standard library only).
+Zero third-party dependencies (Python 3.9+ standard library only).
 Supports macOS and Linux.
 
 Subcommands:
@@ -128,8 +128,14 @@ def read_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[str, An
     return data
 
 
-def write_sync_marker(wt_path: str, git_common_dir: str, target_branch: str) -> str:
-    """Write a private gitdir marker (never inside the working tree) for repo-clean interop."""
+def write_sync_marker(
+    wt_path: str,
+    git_common_dir: str,
+    target_branch: str,
+    *,
+    existing_marker: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Write or refresh a private gitdir marker (never inside the working tree) for repo-clean interop."""
     git_dir = resolve_worktree_git_dir(wt_path)
     worktrees_admin_root = os.path.join(git_common_dir, "worktrees")
     if not git_dir or git_dir == git_common_dir or not is_subpath(git_dir, worktrees_admin_root):
@@ -138,13 +144,22 @@ def write_sync_marker(wt_path: str, git_common_dir: str, target_branch: str) -> 
             error_code="marker_failed",
         )
     marker_path = os.path.join(git_dir, MARKER_FILENAME)
-    payload = {
+    now_ts = int(time.time())
+    payload: Dict[str, Any] = {
         "schema_version": MARKER_SCHEMA_VERSION,
         "created_by": "code-sync",
         "target_branch": target_branch,
         "worktree_path": realpath_str(wt_path),
-        "created_at": int(time.time()),
+        "created_at": now_ts,
     }
+    if existing_marker is not None:
+        orig_created = existing_marker.get("created_at")
+        if isinstance(orig_created, int) and not isinstance(orig_created, bool):
+            payload["created_at"] = orig_created
+        prev_count = existing_marker.get("reuse_count", 0)
+        reuse_count = prev_count if (isinstance(prev_count, int) and not isinstance(prev_count, bool) and prev_count >= 0) else 0
+        payload["reused_at"] = now_ts
+        payload["reuse_count"] = reuse_count + 1
     fd = os.open(marker_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
         os.chmod(marker_path, 0o600)
@@ -224,7 +239,12 @@ def parse_worktrees(repo: str) -> List[Dict[str, Any]]:
 
 
 def get_dirty_files(wt_path: str) -> List[Dict[str, str]]:
-    proc = run_git(wt_path, ["status", "--porcelain=v1", "-z"], check=True, binary=True)
+    proc = run_git(
+        wt_path,
+        ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+        check=True,
+        binary=True,
+    )
     return parse_status_porcelain_z(proc.stdout)
 
 
@@ -466,6 +486,10 @@ def cmd_prepare(
             run_git(wt_path, ["merge", "--ff-only", f"refs/remotes/{remote}/{target}"], check=True)
             fast_forwarded = True
             cached_remote_used = True
+        if info["mounted_is_sync_worktree"] and info["mounted_sync_marker"]:
+            existing_marker = read_sync_marker(wt_path, ctx["git_common_dir"])
+            if existing_marker is not None:
+                write_sync_marker(wt_path, ctx["git_common_dir"], target, existing_marker=existing_marker)
         live_sha = run_git(wt_path, ["rev-parse", "HEAD"], check=True).stdout.strip()
         return {
             "schema_version": SCHEMA_VERSION,
@@ -575,16 +599,26 @@ def cmd_finish(repo_arg: str, worktree_arg: str, files_csv: str, message: str) -
     for entry in live_dirty:
         p = entry["path"]
         orig = entry.get("orig_path")
-        if p not in allowset and (orig is None or orig not in allowset):
+        if p not in allowset:
             unexpected.append(p)
+        if orig is not None and "R" in entry["code"] and orig not in allowset:
+            unexpected.append(orig)
     if unexpected:
+        unexpected_unique = sorted(set(unexpected))
         raise CodeSyncError(
-            f"Unexpected dirty files in temp worktree outside --files allowlist: {', '.join(sorted(unexpected))}",
+            f"Unexpected dirty files in temp worktree outside --files allowlist: {', '.join(unexpected_unique)}",
             error_code="unexpected_dirty_files",
-            details={"unexpected_files": sorted(unexpected)},
+            details={"unexpected_files": unexpected_unique},
         )
 
-    run_git(wt_real, ["add", "-A", "--", *requested_files], check=True)
+    paths_to_stage: List[str] = []
+    for entry in live_dirty:
+        if entry["code"] == "??" or entry["code"][1] != " ":
+            p = entry["path"]
+            if p not in paths_to_stage:
+                paths_to_stage.append(p)
+    if paths_to_stage:
+        run_git(wt_real, ["add", "-A", "--", *paths_to_stage], check=True)
     staged_check = run_git(wt_real, ["diff", "--cached", "--quiet"])
     if staged_check.returncode == 0:
         raise CodeSyncError("Nothing staged for the requested --files; refusing empty commit", error_code="nothing_to_commit")

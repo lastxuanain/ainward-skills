@@ -6,10 +6,10 @@ description: >-
   "sync to branch", "port changes to", "semantic merge", "代码同步", "同步到分支",
   "把改动同步到".
 license: MIT
-compatibility: Requires git and python3 (3.8+, standard library only; macOS and Linux)
+compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.1.0"
+  version: "3.1.1"
 ---
 
 # Code Sync (语义化代码同步与跨分支移植)

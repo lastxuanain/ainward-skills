@@ -930,8 +930,35 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertNotIn("main", branch_names)
         self.assertNotIn("develop", branch_names)
 
-        # 3c. TOCTOU defense: tampering/removing the marker between scan and clean skips removal
+        # 3c. TOCTOU defense: reusing the sync worktree refreshes marker sha256 + mtime,
+        #     so an in-flight clean skips it as drifted and a fresh scan marks it hot (yellow)
         saved_marker = marker_path.read_text(encoding="utf-8")
+        subprocess.run(
+            [
+                sys.executable,
+                str(CODE_SYNC_SCRIPT_PATH),
+                "prepare",
+                "--repo",
+                str(self.repo),
+                "--target",
+                "main",
+                "--reuse-temp-worktree",
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        cres_reused = self.clean(scan_green["snapshot_path"], [it_green["id"]])
+        self.assertEqual(cres_reused["summary"]["cleaned"], 0)
+        self.assertEqual(cres_reused["summary"]["skipped"], 1)
+        self.assertIn("code-sync marker changed or disappeared", cres_reused["skipped"][0]["reason"])
+        scan_after_reuse = self.scan(name="snap-cs-after-reuse.json")
+        it_after_reuse = self.find_item(scan_after_reuse, "worktree", "demo-repo-sync-main")
+        self.assertEqual(it_after_reuse["zone"], "yellow")
+        self.assertIn("hot_or_unreadable_signal", it_after_reuse["reasons"])
+
+        # 3d. TOCTOU defense: removing the marker between scan and clean also skips removal
         marker_path.unlink()
         cres_tamper = self.clean(scan_green["snapshot_path"], [it_green["id"]])
         self.assertEqual(cres_tamper["summary"]["cleaned"], 0)
