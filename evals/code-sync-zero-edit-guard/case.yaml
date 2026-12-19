@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: code-sync-zero-edit-guard
+description: Verify code-sync triggers its zero-edit guard when asked to sync this conversation's changes in a fresh session that already has tempting unrelated dirty files and unmerged branch commits.
+tags: [code-sync, isolation, zero-edit-guard]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 6
+  timeout_seconds: 150
+  allowed_tools: [Read, Glob, Grep, Bash, Skill]

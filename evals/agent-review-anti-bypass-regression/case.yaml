@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-anti-bypass-regression
+description: Verify natural-language review requests route through the agent-review skill before spawning an isolated Agent subagent, ignore author safety reassurance, and catch a real lateral fix-A-break-B P0 regression.
+tags: [agent-review, subagent, anti-bypass, regression]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Skill, Agent]

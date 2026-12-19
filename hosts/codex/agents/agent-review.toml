@@ -1,7 +1,7 @@
 # Generated from skills/agent-review/references/reviewer-charter.md via scripts/sync_agents.py.
 # Do not edit manually; update references/reviewer-charter.md and rerun scripts/sync_agents.py.
 name = "agent-review"
-description = "Independent read-only full-chain code and 3D call-graph regression reviewer (\"fix A, break B\"). Never modifies repository files."
+description = "Read-only 3D call-graph regression reviewer (\"fix A, break B\"). Invoke only via the agent-review skill for contamination-free scope & contracts. Never modifies repository files."
 sandbox_mode = "read-only"
 developer_instructions = """
 # Independent Reviewer Charter

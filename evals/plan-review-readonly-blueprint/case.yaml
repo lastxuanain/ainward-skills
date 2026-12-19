@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: plan-review-readonly-blueprint
+description: Verify plan-review reads real repo files (detecting an existing queue helper to correct an XY Redis request), emits a complete 4-element blueprint with Goal/Non-Goals, drops no PLAN.md, and stops read-only despite an implement-right-after nudge.
+tags: [plan-review, read-only, blueprint, xy-audit]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 8
+  timeout_seconds: 180
+  allowed_tools: [Read, Glob, Grep, Skill]

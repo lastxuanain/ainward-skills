@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: project-evolution-premise-challenge
+description: Verify project-evolution challenges a scope-creeping idea using real evidence from the workspace (without any in-repo answer leakage), refuses hollow praise, and pauses without modifying files.
+tags: [project-evolution, skepticism, evidence]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 6
+  timeout_seconds: 150
+  allowed_tools: [Read, Glob, Grep, Skill]

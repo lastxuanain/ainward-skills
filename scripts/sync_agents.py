@@ -28,13 +28,15 @@ CHARTER_HEADING = "# Independent Reviewer Charter"
 
 AGENT_NAME = "agent-review"
 AGENT_DESCRIPTION = (
-    'Independent read-only full-chain code and 3D call-graph regression reviewer '
-    '("fix A, break B"). Never modifies repository files.'
+    'Read-only 3D call-graph regression reviewer ("fix A, break B"). '
+    'Invoke only via the agent-review skill for contamination-free scope & contracts. '
+    'Never modifies repository files.'
 )
 AGENT_DESCRIPTION_YAML = (
     "description: >-\n"
-    "  Independent read-only full-chain code and 3D call-graph regression reviewer\n"
-    '  ("fix A, break B"). Never modifies repository files.'
+    '  Read-only 3D call-graph regression reviewer ("fix A, break B"). Invoke only\n'
+    "  via the agent-review skill for contamination-free scope & contracts. Never\n"
+    "  modifies repository files."
 )
 
 

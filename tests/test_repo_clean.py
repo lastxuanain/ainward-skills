@@ -159,6 +159,16 @@ class RepoCleanTestCase(unittest.TestCase):
         raise AssertionError(f"Item ({category}, {name_substr!r}) not found in {[(i['category'], i['name'], i['zone']) for i in res['items']]}")
 
     def test_protection_floor_and_tampered_snapshot_defense(self) -> None:
+        # Unignore `.claude/` in this test so untracked files under `.claude/{skills,agents,commands,rules}/`
+        # actually reach `scan()` and are proven to be shielded by `PERSISTENT_AI_CONFIG_PREFIXES`.
+        commit_file(
+            self.repo,
+            ".gitignore",
+            ".DS_Store\n.env\n.env.*\nnode_modules/\nsecrets/\n",
+            "chore: unignore .claude for protection-floor test",
+        )
+        backdate_branch_reflog(self.repo, "main", 7200)
+
         # Protected branches
         for b in ("develop", "dev", "release/1.0"):
             git(self.repo, "branch", b, "main")
@@ -171,7 +181,9 @@ class RepoCleanTestCase(unittest.TestCase):
         backdate_branch_reflog(self.repo, "feat/locked", 3600)
         backdate_worktree_admin(locked_wt, 3600)
 
-        # Protected persistent files, env, caches, general docs
+        # Protected persistent files, env, caches, general docs.
+        # Every persistent AI config prefix uses a scratch-triggering basename (PLAN/REVIEW/ANALYSIS)
+        # so removing any prefix from PERSISTENT_AI_CONFIG_PREFIXES causes an immediate test failure.
         protected_files = [
             ".env",
             ".env.local",
@@ -179,10 +191,24 @@ class RepoCleanTestCase(unittest.TestCase):
             "AGENTS.md",
             "GEMINI.md",
             ".cursorrules",
-            ".cursor/rules/style.md",
+            ".windsurfrules",
+            ".cursor/rules/REVIEW-style.md",
+            ".cursor/skills/ui/REVIEW.md",
+            ".cursor/agents/PLAN-auditor.md",
+            ".cursor/commands/ANALYSIS.md",
             ".claude/settings.local.json",
-            ".claude/skills/my-skill/SKILL.md",
-            ".agents/rules/r.md",
+            ".claude/skills/my-skill/PLAN.md",
+            ".claude/agents/REVIEW-helper.md",
+            ".claude/commands/PLAN-release.md",
+            ".claude/rules/REVIEW.md",
+            ".codex/skills/flow/PLAN.md",
+            ".codex/agents/REVIEW-bot.toml",
+            ".opencode/skills/audit/REVIEW.md",
+            ".opencode/agents/PLAN-agent.md",
+            ".agents/rules/PLAN.md",
+            ".agent/rules/PLAN.md",
+            "_agents/skills/audit/REVIEW.md",
+            "_agent/rules/ANALYSIS.md",
             "node_modules/pkg/index.js",
             "SPEC-auth.md",
             "DESIGN.md",
@@ -201,7 +227,7 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertEqual(res["summary"]["total_candidates"], 0, msg=res["items"])
         self.assertEqual(len(res["summary"]["protected_locked_worktrees"]), 1)
 
-        # Defense-in-depth: even if snapshot JSON is tampered to include main or CLAUDE.md, clean refuses.
+        # Defense-in-depth: even if snapshot JSON is tampered to include main or persistent AI configs, clean refuses.
         snap_path = pathlib.Path(res["snapshot_path"])
         tampered = json.loads(snap_path.read_text(encoding="utf-8"))
         tampered["items"] = [
@@ -230,12 +256,63 @@ class RepoCleanTestCase(unittest.TestCase):
                     "sha256": None,
                 },
             },
+            {
+                "id": 93,
+                "zone": "yellow",
+                "category": "scratch_file",
+                "name": ".claude/agents/REVIEW-helper.md",
+                "path": str(self.repo / ".claude" / "agents" / "REVIEW-helper.md"),
+                "size_bytes": 5,
+                "fingerprint": {
+                    "worktree_path": str(self.repo),
+                    "relpath": ".claude/agents/REVIEW-helper.md",
+                    "is_dir": False,
+                    "mtime_ns": None,
+                    "size_bytes": 5,
+                    "sha256": None,
+                },
+            },
+            {
+                "id": 94,
+                "zone": "yellow",
+                "category": "scratch_file",
+                "name": ".claude/commands/PLAN-release.md",
+                "path": str(self.repo / ".claude" / "commands" / "PLAN-release.md"),
+                "size_bytes": 5,
+                "fingerprint": {
+                    "worktree_path": str(self.repo),
+                    "relpath": ".claude/commands/PLAN-release.md",
+                    "is_dir": False,
+                    "mtime_ns": None,
+                    "size_bytes": 5,
+                    "sha256": None,
+                },
+            },
+            {
+                "id": 95,
+                "zone": "yellow",
+                "category": "scratch_file",
+                "name": ".claude/rules/REVIEW.md",
+                "path": str(self.repo / ".claude" / "rules" / "REVIEW.md"),
+                "size_bytes": 5,
+                "fingerprint": {
+                    "worktree_path": str(self.repo),
+                    "relpath": ".claude/rules/REVIEW.md",
+                    "is_dir": False,
+                    "mtime_ns": None,
+                    "size_bytes": 5,
+                    "sha256": None,
+                },
+            },
         ]
         snap_path.write_text(json.dumps(tampered), encoding="utf-8")
-        cres = self.clean(str(snap_path), [91, 92])
+        cres = self.clean(str(snap_path), [91, 92, 93, 94, 95])
         self.assertEqual(cres["summary"]["cleaned"], 0)
-        self.assertEqual(cres["summary"]["skipped"], 2)
+        self.assertEqual(cres["summary"]["skipped"], 5)
         self.assertTrue((self.repo / "CLAUDE.md").exists())
+        self.assertTrue((self.repo / ".claude" / "agents" / "REVIEW-helper.md").exists())
+        self.assertTrue((self.repo / ".claude" / "commands" / "PLAN-release.md").exists())
+        self.assertTrue((self.repo / ".claude" / "rules" / "REVIEW.md").exists())
 
     def test_worktree_env_hash_identical_vs_unique_and_nested_ignored(self) -> None:
         # Reference files in main worktree

@@ -154,9 +154,16 @@ and verification.
      and `reused_temp_worktree` are `false`. When either is `true`, open one
      `ask_question` card:
      - `(Recommended) Commit synced files on <target> and remove temporary worktree`
+     - *(Include when non-trivial semantic rewrites occurred or temp-worktree
+       checks were skipped)* `Run /agent-review on <landing_path> before committing`
      - `Keep uncommitted changes and temporary worktree for manual inspection`
-     *(If confirmed, run the allowlist-verified commit & cleanup script and
-     report `commit_sha`:)*
+     *(If `Run /agent-review` is chosen, dispatch `/agent-review` against
+     `Target Workspace: <landing_path>` with only objective synced scope and
+     target goal—stripping porting rationale—apply any user-approved fixes
+     inside `<landing_path>` updating the synced file list if companion files
+     were touched, then re-present the commit/keep gate. Once commit is
+     confirmed, run the allowlist-verified commit & cleanup script and report
+     `commit_sha`:)*
      ```bash
      python3 "<skill-dir>/scripts/code_sync.py" finish --repo "<cwd>" --worktree "<landing_path>" --files "<csv-synced-files>" --message "<commit-msg>"
      ```

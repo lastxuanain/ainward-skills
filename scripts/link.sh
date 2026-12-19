@@ -80,6 +80,10 @@ warn_plugin_coexistence() {
       if [ -f "$HOME/.claude/plugins/installed_plugins.json" ] && grep -q '"ainward-skills@' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null; then
         echo "  NOTE    Claude Code plugin ainward-skills@* is also installed (bundles /ainward-skills:<skill> + ainward-skills:agent-review); run --targets claude --unlink to avoid duplicate registration"
       fi ;;
+    codex)
+      if [ -d "$HOME/.codex/plugins/cache/ainward-skills/ainward-skills" ]; then
+        echo "  NOTE    Codex plugin ainward-skills@ainward-skills is also installed (bundles skills only; link.sh adds ~/.codex/agents/agent-review.toml); run --targets codex --unlink if you prefer the plugin alone"
+      fi ;;
   esac
 }
 

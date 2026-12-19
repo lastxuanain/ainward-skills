@@ -106,21 +106,7 @@ Scan complete: 4 items (~148 MB reclaimable) | 🟢 Safe: 2 | 🟡 Needs call: 2
 
 ## Quick Start & Installation
 
-### Option 1: Install Globally via `npx skills`
-
-```bash
-# Install all skills globally for your configured agents (omit -g for project-local install)
-npx skills add lastxuanain/ainward-skills -g
-
-# Or install specific skills globally (e.g., skip auto-triggered frontend-craft on backend setups)
-npx skills add lastxuanain/ainward-skills --skill plan-review --skill agent-review --skill code-sync --skill repo-clean -g
-
-npx skills update   # Pull updates later
-```
-
-> **Note on `agent-review` subagents:** `npx skills` installs `skills/*` only (including `skills/agent-review/references/reviewer-charter.md`) and does **not** install host-native read-only subagent adapters. Without them, `agent-review` runs via its fallback path (lazy-loading the charter on demand). For host-enforced read-only subagents, use Option 2 (`scripts/link.sh`, for Claude Code / Codex / OpenCode / Cursor) or Option 3 (Native Plugin, for Claude Code / Antigravity).
-
-### Option 2: Git Clone + `scripts/link.sh` (Recommended for instant `git pull` updates)
+### Option 1: Git Clone + `scripts/link.sh` (Recommended — full subagent support & instant `git pull`)
 
 ```bash
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
@@ -136,13 +122,16 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --status
 ```
 
-When `agent-review` is selected, `link.sh` also links host-native read-only reviewer adapters into `~/.claude/agents/agent-review.md` (disabling `Write`/`Edit`/`NotebookEdit`), `~/.codex/agents/agent-review.toml` (OS-level `sandbox_mode = "read-only"`), `~/.config/opencode/agents/agent-review.md` (`mode: subagent`, `permission: { edit: deny, task: deny }`), and `~/.cursor/agents/agent-review.md` (`readonly: true`), while preserving any existing local files or foreign symlinks. *(For Antigravity, `link.sh` links skills only—use Option 3 Native Plugin to register Antigravity's read-only `agents/agent-review.md`.)*
+When `agent-review` is selected, `link.sh` also links host-native read-only reviewer adapters into `~/.claude/agents/agent-review.md` (disabling `Write`/`Edit`/`NotebookEdit`), `~/.codex/agents/agent-review.toml` (OS-level `sandbox_mode = "read-only"`), `~/.config/opencode/agents/agent-review.md` (`mode: subagent`, `permission: { edit: deny, task: deny }`), and `~/.cursor/agents/agent-review.md` (`readonly: true`), while preserving any existing local files or foreign symlinks. *(For Antigravity, `link.sh` links skills only—use Option 2 Native Plugin to register Antigravity's read-only `agents/agent-review.md`.)*
 
-### Option 3: Native Plugin Install (Claude Code & Antigravity)
+### Option 2: Native Plugin Install (Claude Code, Antigravity & Codex)
 
-Installs all 7 skills plus a host-native read-only `agent-review` subagent (disabling file-edit tools while retaining shell access for read-only `git diff`/checks, guarded by [`references/reviewer-charter.md`](skills/agent-review/references/reviewer-charter.md) + `git status` before/after verification):
-- **Claude Code** registers [`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md) (via `.claude-plugin/plugin.json`'s `agents` override, disabling `Write`/`Edit`/`NotebookEdit`); plugin skills and subagents are namespaced as `/ainward-skills:<skill>` and `ainward-skills:agent-review`.
-- **Antigravity** loads root [`agents/agent-review.md`](agents/agent-review.md) (`subagent: true`, `mainAgent: false`, `tools: [read_file, run_command, manage_task]` — omitting `write_file`/`edit_file`).
+Installs the versioned 7-in-1 skill suite natively via each host's plugin system:
+- **Claude Code** registers all 7 skills plus [`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md) (via `.claude-plugin/plugin.json`'s `agents` override, disabling `Write`/`Edit`/`NotebookEdit`); plugin skills and subagents are namespaced as `/ainward-skills:<skill>` and `ainward-skills:agent-review`.
+- **Antigravity** loads all 7 skills plus root [`agents/agent-review.md`](agents/agent-review.md) (`subagent: true`, `mainAgent: false`, `tools: [read_file, run_command, manage_task]` — omitting `write_file`/`edit_file`).
+- **Codex** registers all 7 skills via [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) + [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json). *(Codex plugins currently bundle `skills/` without custom `.toml` subagents; use Option 1 `scripts/link.sh` if you also want OS-level `sandbox_mode = "read-only"` via `~/.codex/agents/agent-review.toml`.)*
+
+*(On Claude Code and Antigravity, file-edit tools are disabled at the host layer while shell access remains available for read-only `git diff`/checks, guarded by [`references/reviewer-charter.md`](skills/agent-review/references/reviewer-charter.md) + `git status` before/after verification.)*
 
 ```bash
 # Claude Code: register marketplace & install plugin
@@ -151,9 +140,27 @@ Installs all 7 skills plus a host-native read-only `agent-review` subagent (disa
 
 # Antigravity: clone the repo root (real directory containing plugin.json; symlinks under plugins/ are not discovered)
 git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plugins/ainward-skills
+
+# Codex: register marketplace & install plugin (skills bundle)
+codex plugin marketplace add lastxuanain/ainward-skills
+codex plugin add ainward-skills@ainward-skills
 ```
 
-> **Avoid double-loading:** If migrating a host from Option 2 (`link.sh`) to Option 3 (Native Plugin), run `./scripts/link.sh --targets <claude|antigravity> --unlink` so skills and subagents are not discovered twice.
+> **Avoid double-loading:** If migrating a host from Option 1 (`link.sh`) to Option 2 (Native Plugin), run `./scripts/link.sh --targets <claude|antigravity|codex> --unlink` so skills and subagents are not discovered twice.
+
+### Option 3: Install Skills Only via `npx skills` (Fastest zero-clone setup)
+
+```bash
+# Install all skills globally for your configured agents (omit -g for project-local install)
+npx skills add lastxuanain/ainward-skills -g
+
+# Or install specific skills globally (e.g., skip auto-triggered frontend-craft on backend setups)
+npx skills add lastxuanain/ainward-skills --skill plan-review --skill agent-review --skill code-sync --skill repo-clean -g
+
+npx skills update   # Pull updates later
+```
+
+> **Note on `agent-review` subagents:** `npx skills` installs `skills/*` only (including `skills/agent-review/references/reviewer-charter.md`) and does **not** install host-native read-only subagent adapters. Without them, `agent-review` runs via its fallback path (lazy-loading the charter on demand). For host-enforced read-only subagents, use Option 1 (`scripts/link.sh`, for Claude Code / Codex / OpenCode / Cursor) or Option 2 (Native Plugin, for Claude Code / Antigravity).
 
 ---
 
@@ -167,10 +174,11 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plu
 
 ## Verification & Evaluation
 
-Quality is guarded by two complementary layers:
+Quality is guarded by three complementary layers:
 
-- **In-Repo Reproducible Gate (`tests/` + CI)**: Zero-dependency Python tests (`python3 -m unittest discover -s tests -v`), `bash -n scripts/link.sh`, and `python3 scripts/sync_agents.py --check` run in GitHub Actions across `ubuntu-latest` (Python `3.9`, `3.12`, `3.13`) and `macos-latest` (`3.12`), covering `code_sync.py` & `repo_clean.py` Git/marker/TOCTOU safety, `scripts/link.sh` skill/subagent sync, Agent Skills spec compliance, prompt description budget, bilingual doc parity, icon constraints, and 5-host `agent-review` charter parity—paired with pre-release host checks (`claude plugin validate . --strict --profile directory`, `agy plugin validate . --strict`) and the on-demand [tests/behavioral_smoke.md](tests/behavioral_smoke.md) checklist.
-- **External Live-Host Eval Harness (`ainward-skillops`, maintained privately outside this repo)**: Isolated baseline vs. with-skill A/B experiments run against real hosts (OpenCode, DeepSeek Harness, Claude Code, and Codex) to track ITT / per-protocol uplift, natural activation rates, token/latency cost, standalone vs. native subagent delivery, and multi-branch/worktree `git-workflows` compliance before shipping prompt or script changes. External contributors can verify all deterministic contracts directly via the in-repo gate above.
+- **In-Repo Deterministic Gate (`tests/` + CI)**: Zero-dependency Python tests (`python3 -m unittest discover -s tests -v`), `bash -n scripts/link.sh`, and `python3 scripts/sync_agents.py --check` run in GitHub Actions across `ubuntu-latest` (Python `3.9`, `3.12`, `3.13`) and `macos-latest` (`3.12`), covering `code_sync.py` & `repo_clean.py` Git/marker/TOCTOU safety, `scripts/link.sh` skill/subagent sync, Agent Skills spec compliance, prompt description budget, bilingual doc parity, icon constraints, multi-host plugin manifest parity (Claude Code, Antigravity, Codex), public `evals/` schema integrity, and 5-host `agent-review` charter parity—paired with host strict checks (`claude plugin validate . --strict --profile directory`, `agy plugin validate . --strict`).
+- **In-Repo Public Golden Evals (`evals/` + `tests/behavioral_smoke.md`)**: Six self-contained, fixture-scaffolded behavioral redline cases under [`evals/`](evals/README.md) runnable locally via `claude plugin eval . --scaffold --allow-tools Bash --no-publish` (automatic `--ablation with-without` baseline arm), testing `plan-review` XY audit & read-only stop, `agent-review` anti-bypass `Skill → Agent` routing & lateral P0 regression catching, `work-report` honest `Not verified` reporting, `code-sync` zero-edit guard against unrelated dirty files, `repo-clean` script-only scan & multi-host config protection, and `project-evolution` evidence-grounded premise challenge—complemented by the manual [tests/behavioral_smoke.md](tests/behavioral_smoke.md) spot-check matrix.
+- **External Live-Host Eval Harness (`ainward-skillops`, maintained privately outside this repo)**: Isolated baseline vs. with-skill A/B experiments run across OpenCode, DeepSeek Harness, Claude Code, and Codex to track ITT / per-protocol uplift, natural activation rates, token/latency cost, standalone vs. native subagent delivery, and multi-branch/worktree `git-workflows` compliance before shipping prompt or script changes.
 
 ---
 
@@ -178,10 +186,12 @@ Quality is guarded by two complementary layers:
 
 ```text
 ainward-skills/
+├── .agents/plugins/        # Codex plugin marketplace catalog (marketplace.json)
 ├── .claude-plugin/         # Claude Code plugin & marketplace manifests (plugin.json, marketplace.json)
+├── .codex-plugin/          # Codex native plugin manifest (plugin.json)
 ├── plugin.json             # Antigravity native plugin manifest
 ├── assets/
-│   └── icon.png            # Shared 512x512 plugin icon (Claude Code directory & Antigravity)
+│   └── icon.png            # Shared 512x512 plugin icon (Claude Code, Antigravity & Codex)
 ├── agents/
 │   └── agent-review.md     # Antigravity native read-only review subagent (synced from references/reviewer-charter.md)
 ├── hosts/
@@ -189,6 +199,7 @@ ainward-skills/
 │   ├── codex/agents/       # Codex read-only review subagent TOML (OS read-only sandbox, ~/.codex/agents/)
 │   ├── opencode/agents/    # OpenCode read-only review subagent (~/.config/opencode/agents/)
 │   └── cursor/agents/      # Cursor read-only review subagent (readonly: true, ~/.cursor/agents/)
+├── evals/                  # Public golden behavioral evals for `claude plugin eval` (self-contained Git fixtures)
 ├── scripts/
 │   ├── link.sh             # Multi-agent skill & host-subagent symlink sync, filtering & cleanup
 │   └── sync_agents.py      # SSOT generator/checker syncing all 5 host adapters from references/reviewer-charter.md
@@ -200,7 +211,7 @@ ainward-skills/
 │       ├── README.md       # English guide + collapsible output example
 │       └── README.zh-CN.md # Chinese guide + collapsible output example
 ├── CHANGELOG.md            # Suite-level release milestones & skill version matrix
-└── tests/                  # Automated script, link.sh, plugin/skill-spec lint tests & smoke checklist
+└── tests/                  # Automated script, link.sh, plugin/eval/skill-spec lint tests & smoke checklist
 ```
 
 See [CHANGELOG.md](CHANGELOG.md) for suite milestones. Issues and PRs are welcome at [GitHub Issues](https://github.com/lastxuanain/ainward-skills/issues). Released under the **[MIT License](LICENSE)**.

@@ -106,21 +106,7 @@ flowchart LR
 
 ## 快速安装
 
-### 方式一：使用 `npx skills` 全局安装
-
-```bash
-# 全局安装全套技能到已配置的 Agent（省略 -g 则仅安装到当前项目目录）
-npx skills add lastxuanain/ainward-skills -g
-
-# 或按需全局选装（如纯后端环境跳过自动触发的 frontend-craft）
-npx skills add lastxuanain/ainward-skills --skill plan-review --skill agent-review --skill code-sync --skill repo-clean -g
-
-npx skills update   # 后续同步更新
-```
-
-> **关于 `agent-review` 子 Agent 的说明**：`npx skills` 仅安装 `skills/*`（含 `skills/agent-review/references/reviewer-charter.md`），**不会**安装各宿主的原生只读子 Agent 适配器；该模式下 `agent-review` 会自动按需懒加载宪章走回退路径。如需宿主层强制只读子 Agent，请使用方式二（`scripts/link.sh`，覆盖 Claude Code / Codex / OpenCode / Cursor）或方式三（原生插件，覆盖 Claude Code / Antigravity）。
-
-### 方式二：Git 克隆 + `scripts/link.sh`（推荐，`git pull` 即刻生效）
+### 方式一：Git 克隆 + `scripts/link.sh`（推荐 — 完整支持只读子 Agent 且 `git pull` 即刻生效）
 
 ```bash
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
@@ -136,13 +122,16 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --status
 ```
 
-选中 `agent-review` 时，`link.sh` 会自动将对应宿主的只读审查子 Agent 软链到 `~/.claude/agents/agent-review.md`（禁用 `Write`/`Edit`/`NotebookEdit`）、`~/.codex/agents/agent-review.toml`（OS 级 `sandbox_mode = "read-only"`）、`~/.config/opencode/agents/agent-review.md`（`mode: subagent`、`permission: { edit: deny, task: deny }`）及 `~/.cursor/agents/agent-review.md`（`readonly: true`），且绝不覆盖已有本地文件或异源软链。*（Antigravity 通过 `link.sh` 仅软链技能目录；如需注册只读 `agents/agent-review.md`，请使用方式三原生插件安装。）*
+选中 `agent-review` 时，`link.sh` 会自动将对应宿主的只读审查子 Agent 软链到 `~/.claude/agents/agent-review.md`（禁用 `Write`/`Edit`/`NotebookEdit`）、`~/.codex/agents/agent-review.toml`（OS 级 `sandbox_mode = "read-only"`）、`~/.config/opencode/agents/agent-review.md`（`mode: subagent`、`permission: { edit: deny, task: deny }`）及 `~/.cursor/agents/agent-review.md`（`readonly: true`），且绝不覆盖已有本地文件或异源软链。*（Antigravity 通过 `link.sh` 仅软链技能目录；如需注册只读 `agents/agent-review.md`，请使用方式二原生插件安装。）*
 
-### 方式三：原生 Plugin 安装（Claude Code 与 Antigravity）
+### 方式二：原生 Plugin 安装（Claude Code、Antigravity 与 Codex）
 
-一键以版本化插件包安装全套 7 个技能并注册宿主原生只读 `agent-review` 子 Agent（宿主层禁用文件编辑工具、保留只读命令排查能力，并辅以 [`references/reviewer-charter.md`](skills/agent-review/references/reviewer-charter.md) 与前后 `git status` 校验）：
-- **Claude Code**：通过 `.claude-plugin/plugin.json` 的 `agents` 字段指向 [`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md)（禁用 `Write`/`Edit`/`NotebookEdit`）；插件模式下技能与子 Agent 带命名空间 `/ainward-skills:<skill>` 与 `ainward-skills:agent-review`。
-- **Antigravity**：直接加载仓库根 [`agents/agent-review.md`](agents/agent-review.md)（`subagent: true`、`mainAgent: false`、`tools: [read_file, run_command, manage_task]`，不含 `write_file`/`edit_file`）。
+通过宿主原生插件体系一键安装版本化 7 合 1 技能套件：
+- **Claude Code**：安装全部 7 个技能并通过 `.claude-plugin/plugin.json` 的 `agents` 字段指向 [`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md)（禁用 `Write`/`Edit`/`NotebookEdit`）；插件模式下技能与子 Agent 带命名空间 `/ainward-skills:<skill>` 与 `ainward-skills:agent-review`。
+- **Antigravity**：安装全部 7 个技能并加载仓库根 [`agents/agent-review.md`](agents/agent-review.md)（`subagent: true`、`mainAgent: false`、`tools: [read_file, run_command, manage_task]`，不含 `write_file`/`edit_file`）。
+- **Codex**：通过 [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) 与 [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) 原生安装全部 7 个技能。*（Codex 插件目前仅打包 `skills/`，不自动注册自定义 `.toml` 子 Agent；如需 `~/.codex/agents/agent-review.toml` 的 OS 级 `sandbox_mode = "read-only"`，请优先使用方式一 `scripts/link.sh`。）*
+
+*（Claude Code 与 Antigravity 插件在宿主层禁用文件编辑工具，同时保留只读命令排查能力，并辅以 [`references/reviewer-charter.md`](skills/agent-review/references/reviewer-charter.md) 与前后 `git status` 校验。）*
 
 ```bash
 # Claude Code：添加 Marketplace 并安装插件
@@ -151,9 +140,27 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 
 # Antigravity：将包含根 plugin.json 的仓库直接克隆到插件目录（须为实体目录，plugins/ 下的软链接不会被发现）
 git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plugins/ainward-skills
+
+# Codex：添加 Marketplace 并安装插件（技能包）
+codex plugin marketplace add lastxuanain/ainward-skills
+codex plugin add ainward-skills@ainward-skills
 ```
 
-> **避免双份加载**：若从方式二（`link.sh`）切换到方式三（原生插件），请先执行 `./scripts/link.sh --targets <claude|antigravity> --unlink`，防止同名技能与子 Agent 重复发现。
+> **避免双份加载**：若从方式一（`link.sh`）切换到方式二（原生插件），请先执行 `./scripts/link.sh --targets <claude|antigravity|codex> --unlink`，防止同名技能与子 Agent 重复发现。
+
+### 方式三：使用 `npx skills` 仅装技能（零克隆快速体验）
+
+```bash
+# 全局安装全套技能到已配置的 Agent（省略 -g 则仅安装到当前项目目录）
+npx skills add lastxuanain/ainward-skills -g
+
+# 或按需全局选装（如纯后端环境跳过自动触发的 frontend-craft）
+npx skills add lastxuanain/ainward-skills --skill plan-review --skill agent-review --skill code-sync --skill repo-clean -g
+
+npx skills update   # 后续同步更新
+```
+
+> **关于 `agent-review` 子 Agent 的说明**：`npx skills` 仅安装 `skills/*`（含 `skills/agent-review/references/reviewer-charter.md`），**不会**安装各宿主的原生只读子 Agent 适配器；该模式下 `agent-review` 会自动按需懒加载宪章走回退路径。如需宿主层强制只读子 Agent，请使用方式一（`scripts/link.sh`，覆盖 Claude Code / Codex / OpenCode / Cursor）或方式二（原生插件，覆盖 Claude Code / Antigravity）。
 
 ---
 
@@ -167,10 +174,11 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plu
 
 ## 验证与评测体系
 
-套件质量由两层互补防线共同保障：
+套件质量由三层互补防线共同保障：
 
-- **仓库内可复现确定性防线（`tests/` + CI）**：在 GitHub Actions 中跨 `ubuntu-latest`（Python `3.9` / `3.12` / `3.13`）与 `macos-latest`（`3.12`）运行零依赖校验（`bash -n scripts/link.sh`、`python3 scripts/sync_agents.py --check`、`python3 -m unittest discover -s tests -v`），覆盖 `code_sync.py` / `repo_clean.py` 的 Git、私有 marker 与 TOCTOU 安全契约、`scripts/link.sh` 技能与子 Agent 软链同步、Agent Skills 规范与常驻描述预算、中英文档一致性、插件图标规范及五宿主 `agent-review` 宪章一致性；发版前辅以宿主官方严格校验（`claude plugin validate . --strict --profile directory`、`agy plugin validate . --strict`）与 [tests/behavioral_smoke.md](tests/behavioral_smoke.md) 按需对抗冒烟。
-- **外部真实宿主对照评测（`ainward-skillops`，仓库外维护的内部评测平台）**：在隔离环境下面向真实宿主（OpenCode、DeepSeek Harness、Claude Code、Codex）持续运行 baseline vs. with-skill 对照实验，追踪 ITT / per-protocol 质量增益（Uplift）、自然触发率、Token 与耗时成本、散装技能与宿主原生只读子 Agent 效果对比，以及多分支 / worktree 场景下的 `repo-clean` / `code-sync` 遵循度。外部贡献者可直接通过上方仓库内测试与冒烟清单复现全部确定性门禁。
+- **仓库内确定性门禁（`tests/` + CI）**：在 GitHub Actions 中跨 `ubuntu-latest`（Python `3.9` / `3.12` / `3.13`）与 `macos-latest`（`3.12`）运行零依赖校验（`bash -n scripts/link.sh`、`python3 scripts/sync_agents.py --check`、`python3 -m unittest discover -s tests -v`），覆盖 `code_sync.py` / `repo_clean.py` 的 Git、私有 marker 与 TOCTOU 安全契约、`scripts/link.sh` 技能与子 Agent 软链同步、Agent Skills 规范与常驻描述预算、中英文档一致性、插件图标规范、多宿主插件清单一致性（Claude Code / Antigravity / Codex）、公开 `evals/` 结构校验及五宿主 `agent-review` 宪章一致性；发版前辅以宿主官方严格校验（`claude plugin validate . --strict --profile directory`、`agy plugin validate . --strict`）。
+- **仓库内公开黄金行为评测（`evals/` + `tests/behavioral_smoke.md`）**：[`evals/`](evals/README.md) 收录 6 组自包含 Git 夹具的对抗红线用例，任何贡献者均可直接执行 `claude plugin eval . --scaffold --allow-tools Bash --no-publish`（自带 `--ablation with-without` 有无插件基线对照）验证 `plan-review` XY 纠偏与只读止步、`agent-review` 防绕过 `Skill → Agent` 路由与横向 P0 回归检出、`work-report` 诚实 `Not verified`、`code-sync` 抗无关脏文件零编辑保护、`repo-clean` 脚本只读扫描与多宿主配置保护及 `project-evolution` 无泄露实证质疑，并辅以 [tests/behavioral_smoke.md](tests/behavioral_smoke.md) 按需人工冒烟清单。
+- **外部多宿主对照评测（`ainward-skillops`，仓库外维护的内部评测平台）**：在隔离环境下面向真实宿主（OpenCode、DeepSeek Harness、Claude Code、Codex）持续运行 baseline vs. with-skill 对照实验，追踪 ITT / per-protocol 质量增益（Uplift）、自然触发率、Token 与耗时成本、散装技能与宿主原生只读子 Agent 效果对比，以及多分支 / worktree 场景下的 `repo-clean` / `code-sync` 遵循度。
 
 ---
 
@@ -178,10 +186,12 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plu
 
 ```text
 ainward-skills/
+├── .agents/plugins/        # Codex 插件 Marketplace 清单（marketplace.json）
 ├── .claude-plugin/         # Claude Code 插件与 Marketplace 清单（plugin.json、marketplace.json）
+├── .codex-plugin/          # Codex 原生插件清单（plugin.json）
 ├── plugin.json             # Antigravity 原生插件清单
 ├── assets/
-│   └── icon.png            # 共享 512x512 插件图标（兼容 Claude Code 目录与 Antigravity）
+│   └── icon.png            # 共享 512x512 插件图标（兼容 Claude Code、Antigravity 与 Codex）
 ├── agents/
 │   └── agent-review.md     # Antigravity 原生只读代码审查子 Agent（由 references/reviewer-charter.md 同步生成）
 ├── hosts/
@@ -189,6 +199,7 @@ ainward-skills/
 │   ├── codex/agents/       # Codex 只读审查子 Agent TOML（OS 只读沙箱，~/.codex/agents/）
 │   ├── opencode/agents/    # OpenCode 只读审查子 Agent（~/.config/opencode/agents/）
 │   └── cursor/agents/      # Cursor 只读审查子 Agent（readonly: true，~/.cursor/agents/）
+├── evals/                  # 公开黄金行为评测集（兼容 `claude plugin eval`，自包含隔离 Git 夹具）
 ├── scripts/
 │   ├── link.sh             # 多 Agent 技能与宿主子 Agent 软链同步、子集筛选与失效链接清理脚本
 │   └── sync_agents.py      # 从 references/reviewer-charter.md 单源同步并校验五宿主适配器的零依赖脚本
@@ -200,7 +211,7 @@ ainward-skills/
 │       ├── README.md       # 英文说明（含折叠真实输出示例）
 │       └── README.zh-CN.md # 中文说明（含折叠真实输出示例）
 ├── CHANGELOG.md            # 套件级版本里程碑与各技能版本对照表
-└── tests/                  # 脚本、link.sh、插件与 Skill 规范自动化校验及冒烟清单
+└── tests/                  # 脚本、link.sh、插件、evals 与 Skill 规范自动化校验及冒烟清单
 ```
 
 套件级变更记录见 [CHANGELOG.md](CHANGELOG.md)。欢迎通过 [Issues](https://github.com/lastxuanain/ainward-skills/issues) 或 PR 交流共建。本项目遵循 **[MIT 许可证](LICENSE)** 发布。

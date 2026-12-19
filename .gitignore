@@ -17,3 +17,6 @@ Thumbs.db
 __pycache__/
 *.py[cod]
 
+# Local plugin eval run outputs
+evals/results/
+

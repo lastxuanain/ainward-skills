@@ -34,6 +34,7 @@ MAX_NAME_LEN = 64
 MAX_SPEC_DESC_LEN = 1024
 MAX_BUDGET_DESC_PER_SKILL = 300
 MAX_BUDGET_DESC_TOTAL = 2000
+MAX_BUDGET_AGENT_DESC = 200
 MAX_COMPATIBILITY_LEN = 500
 NAME_RE = re.compile(r"^[a-z0-9]+(-[a-z0-9]+)*$")
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+$")
@@ -262,6 +263,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 "Non-Goals",
                 "[推测]",
                 "agents/agent-review.md",
+                "inside `<Target Workspace>`",
             ],
             "code-sync": [
                 "scripts/code_sync.py",
@@ -271,6 +273,8 @@ class SkillsLintTestCase(unittest.TestCase):
                 "git commit",
                 "--reuse-temp-worktree",
                 "reused_temp_worktree",
+                "Run /agent-review on <landing_path> before committing",
+                "Target Workspace: <landing_path>",
             ],
             "repo-clean": [
                 "scripts/repo_clean.py",
@@ -335,14 +339,25 @@ class SkillsLintTestCase(unittest.TestCase):
     def test_plugin_manifests_and_changelog_parity(self) -> None:
         claude_plugin_path = REPO_ROOT / ".claude-plugin" / "plugin.json"
         marketplace_path = REPO_ROOT / ".claude-plugin" / "marketplace.json"
+        codex_plugin_path = REPO_ROOT / ".codex-plugin" / "plugin.json"
+        codex_marketplace_path = REPO_ROOT / ".agents" / "plugins" / "marketplace.json"
         agy_plugin_path = REPO_ROOT / "plugin.json"
         changelog_path = REPO_ROOT / "CHANGELOG.md"
 
-        for p in (claude_plugin_path, marketplace_path, agy_plugin_path, changelog_path):
+        for p in (
+            claude_plugin_path,
+            marketplace_path,
+            codex_plugin_path,
+            codex_marketplace_path,
+            agy_plugin_path,
+            changelog_path,
+        ):
             self.assertTrue(p.is_file(), f"Missing required release/plugin file: {p}")
 
         claude_plugin = json.loads(claude_plugin_path.read_text(encoding="utf-8"))
         marketplace = json.loads(marketplace_path.read_text(encoding="utf-8"))
+        codex_plugin = json.loads(codex_plugin_path.read_text(encoding="utf-8"))
+        codex_marketplace = json.loads(codex_marketplace_path.read_text(encoding="utf-8"))
         agy_plugin = json.loads(agy_plugin_path.read_text(encoding="utf-8"))
         changelog = changelog_path.read_text(encoding="utf-8")
 
@@ -397,6 +412,31 @@ class SkillsLintTestCase(unittest.TestCase):
         self.assertIsInstance(prompts, list)
         self.assertTrue(1 <= len(prompts) <= 3 and all(isinstance(x, str) and x.strip() for x in prompts))
 
+        # Codex plugin & marketplace manifests must stay in version/asset parity with the suite.
+        self.assertEqual(codex_plugin.get("name"), "ainward-skills")
+        self.assertEqual(codex_plugin.get("version"), suite_ver)
+        self.assertEqual(codex_plugin.get("license"), "MIT")
+        self.assertEqual(codex_plugin.get("skills"), "./skills/")
+        codex_iface = codex_plugin.get("interface")
+        self.assertIsInstance(codex_iface, dict)
+        self.assertEqual(codex_iface.get("logo"), "./assets/icon.png")
+        self.assertEqual(codex_iface.get("composerIcon"), "./assets/icon.png")
+        codex_prompts = codex_iface.get("defaultPrompt", [])
+        self.assertIsInstance(codex_prompts, list)
+        self.assertTrue(1 <= len(codex_prompts) <= 3 and all(isinstance(x, str) and x.strip() for x in codex_prompts))
+
+        self.assertEqual(codex_marketplace.get("name"), "ainward-skills")
+        codex_plugins = codex_marketplace.get("plugins")
+        self.assertIsInstance(codex_plugins, list)
+        self.assertEqual(len(codex_plugins), 1)
+        centry = codex_plugins[0]
+        self.assertEqual(centry.get("name"), "ainward-skills")
+        self.assertEqual(centry.get("source"), {"source": "local", "path": "./"})
+        cpolicy = centry.get("policy", {})
+        self.assertIn(cpolicy.get("installation"), ("AVAILABLE", "INSTALLED_BY_DEFAULT", "NOT_AVAILABLE"))
+        self.assertIn(cpolicy.get("authentication"), ("ON_INSTALL", "ON_USE"))
+        self.assertTrue(isinstance(centry.get("category"), str) and centry["category"].strip())
+
         # CHANGELOG must include the current suite version header and current versions of all skills.
         self.assertIn(f"## [{suite_ver}]", changelog, f"CHANGELOG.md missing section for suite version {suite_ver}")
         for sdir in self.skill_dirs():
@@ -428,12 +468,24 @@ class SkillsLintTestCase(unittest.TestCase):
         expected_charter = sync_agents.load_reviewer_charter(
             SKILLS_DIR / "agent-review" / "references" / "reviewer-charter.md"
         )
+        expected_desc = sync_agents.AGENT_DESCRIPTION
+        self.assertLessEqual(
+            len(expected_desc),
+            MAX_BUDGET_AGENT_DESC,
+            f"Bundled agent description ({len(expected_desc)}c) exceeds budget ({MAX_BUDGET_AGENT_DESC}c)",
+        )
+        self.assertIn(
+            "Invoke only via the agent-review skill",
+            expected_desc,
+            "Subagent description must instruct parent agents to dispatch via the agent-review skill",
+        )
 
         # 1. Antigravity native plugin root: agents/agent-review.md
         agy_path = REPO_ROOT / "agents" / "agent-review.md"
         self.assertTrue(agy_path.is_file(), "Missing Antigravity subagent agents/agent-review.md")
         afm, abody = parse_frontmatter(agy_path.read_text(encoding="utf-8"))
         self.assertEqual(afm.get("name"), "agent-review")
+        self.assertEqual(afm.get("description"), expected_desc)
         self.assertEqual(afm.get("subagent"), "true")
         self.assertEqual(afm.get("mainAgent"), "false")
         agy_tools = afm.get("tools", [])
@@ -450,6 +502,7 @@ class SkillsLintTestCase(unittest.TestCase):
         self.assertTrue(claude_path.is_file(), "Missing Claude Code subagent hosts/claude/agents/agent-review.md")
         cfm, cbody = parse_frontmatter(claude_path.read_text(encoding="utf-8"))
         self.assertEqual(cfm.get("name"), "agent-review")
+        self.assertEqual(cfm.get("description"), expected_desc)
         ctools = cfm.get("tools", [])
         cdisallowed = cfm.get("disallowedTools", [])
         self.assertIsInstance(ctools, list)
@@ -472,10 +525,12 @@ class SkillsLintTestCase(unittest.TestCase):
         if tomllib is not None:
             codex_cfg = tomllib.loads(codex_raw)
             self.assertEqual(codex_cfg.get("name"), "agent-review")
+            self.assertEqual(codex_cfg.get("description"), expected_desc)
             self.assertEqual(codex_cfg.get("sandbox_mode"), "read-only")
             self.assertEqual(codex_cfg.get("developer_instructions"), expected_charter)
         else:
             self.assertIn('name = "agent-review"', codex_raw)
+            self.assertIn("Invoke only via the agent-review skill", codex_raw)
             self.assertIn('sandbox_mode = "read-only"', codex_raw)
             self.assertIn("### 1. Stack-Adaptive 3D Audit & Read-Only Boundary", codex_raw)
 
@@ -484,6 +539,7 @@ class SkillsLintTestCase(unittest.TestCase):
         self.assertTrue(oc_path.is_file(), "Missing OpenCode subagent hosts/opencode/agents/agent-review.md")
         ofm, obody = parse_frontmatter(oc_path.read_text(encoding="utf-8"))
         self.assertEqual(set(ofm.keys()), {"description", "mode", "permission"})
+        self.assertEqual(ofm.get("description"), expected_desc)
         self.assertEqual(ofm.get("mode"), "subagent")
         self.assertEqual(ofm.get("permission"), {"edit": "deny", "task": "deny"})
         self.assertEqual(obody.strip(), expected_charter)
@@ -494,8 +550,152 @@ class SkillsLintTestCase(unittest.TestCase):
         cur_fm, cur_body = parse_frontmatter(cur_path.read_text(encoding="utf-8"))
         self.assertEqual(set(cur_fm.keys()), {"name", "description", "readonly"})
         self.assertEqual(cur_fm.get("name"), "agent-review")
+        self.assertEqual(cur_fm.get("description"), expected_desc)
         self.assertEqual(cur_fm.get("readonly"), "true")
         self.assertEqual(cur_body.strip(), expected_charter)
+
+    def test_public_evals_suite_schema_and_structure(self) -> None:
+        import os
+        import subprocess
+        import sys
+        import tempfile
+
+        evals_dir = REPO_ROOT / "evals"
+        self.assertTrue(evals_dir.is_dir(), "Missing public evals/ directory")
+        evals_readme = evals_dir / "README.md"
+        self.assertTrue(evals_readme.is_file(), "Missing evals/README.md")
+        evals_readme_text = evals_readme.read_text(encoding="utf-8")
+
+        gitignore = (REPO_ROOT / ".gitignore").read_text(encoding="utf-8")
+        self.assertIn("evals/results/", gitignore, ".gitignore must ignore local evals/results/ outputs")
+
+        allowed_grader_types = {"regex", "tool_order", "tool_used", "file_exists", "llm", "baseline"}
+        grader_allowed_keys = {
+            "tool_used": {"type", "tool", "input_match", "arm", "weight"},
+            "regex": {"type", "pattern", "flags", "match", "arm", "weight"},
+            "file_exists": {"type", "path", "exists", "arm", "weight"},
+            "tool_order": {"type", "before", "after", "arm", "weight"},
+            "llm": {"type", "arm", "weight"},
+            "baseline": {"type", "arm", "weight"},
+        }
+
+        case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
+        self.assertGreaterEqual(len(case_dirs), 6, "Expected at least 6 public golden eval cases")
+
+        for cdir in case_dirs:
+            self.assertIn(cdir.name, evals_readme_text, f"evals/README.md missing case {cdir.name}")
+            case_yaml = cdir / "case.yaml"
+            prompt_md = cdir / "prompt.md"
+            scaffold_sh = cdir / "scaffold.sh"
+            graders_dir = cdir / "graders"
+            self.assertTrue(case_yaml.is_file(), f"Missing case.yaml in {cdir}")
+            self.assertTrue(prompt_md.is_file(), f"Missing prompt.md in {cdir}")
+            self.assertTrue(scaffold_sh.is_file(), f"Missing scaffold.sh in {cdir}")
+            self.assertTrue(os.access(scaffold_sh, os.X_OK), f"scaffold.sh must be executable: {scaffold_sh}")
+            self.assertTrue(graders_dir.is_dir(), f"Missing graders/ in {cdir}")
+
+            cy_text = case_yaml.read_text(encoding="utf-8")
+            cy, _ = parse_frontmatter(f"---\n{cy_text.strip()}\n---\n")
+            self.assertEqual(cy.get("schema_version"), "1.0", f"{cdir.name}/case.yaml requires schema_version: '1.0'")
+            self.assertEqual(cy.get("name"), cdir.name, f"{cdir.name}/case.yaml name mismatch")
+            self.assertIsInstance(cy.get("context"), dict, f"{cdir.name}/case.yaml missing context mapping")
+            self.assertEqual(
+                cy["context"].get("scaffold_script"),
+                "scaffold.sh",
+                f"{cdir.name}/case.yaml must wire context.scaffold_script: scaffold.sh",
+            )
+            self.assertIsInstance(cy.get("execution"), dict, f"{cdir.name}/case.yaml missing execution mapping")
+            allowed_tools_raw = str(cy["execution"].get("allowed_tools", ""))
+            for mut_tool in ("Write", "Edit", "NotebookEdit"):
+                self.assertNotIn(
+                    mut_tool,
+                    allowed_tools_raw,
+                    f"Public read-only golden case {cdir.name} must not grant {mut_tool}",
+                )
+
+            prompt_body = prompt_md.read_text(encoding="utf-8").strip()
+            self.assertTrue(prompt_body, f"{cdir.name}/prompt.md is empty")
+            self.assertFalse(
+                prompt_body.startswith("/"),
+                f"{cdir.name}/prompt.md must use natural-language triggers (not a bare slash command) for fair with-without ablation",
+            )
+
+            # Verify scaffold.sh passes bash -n and executes cleanly in an isolated temp workspace.
+            syn = subprocess.run(
+                ["bash", "-n", str(scaffold_sh)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            self.assertEqual(syn.returncode, 0, f"bash -n failed for {scaffold_sh}: {syn.stderr}")
+            with tempfile.TemporaryDirectory(prefix=f"eval-scaf-{cdir.name}-") as td:
+                run_sc = subprocess.run(
+                    ["bash", str(scaffold_sh)],
+                    cwd=td,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                self.assertEqual(
+                    run_sc.returncode,
+                    0,
+                    f"scaffold.sh failed for {cdir.name}:\nSTDOUT:{run_sc.stdout}\nSTDERR:{run_sc.stderr}",
+                )
+                self.assertTrue((pathlib.Path(td) / ".git").is_dir(), f"{cdir.name}/scaffold.sh must init a git repo")
+
+                # Smoke-check repo-clean fixture against real repo_clean.py scan to prevent fixture drift.
+                if cdir.name == "repo-clean-script-only-scan":
+                    rc_script = SKILLS_DIR / "repo-clean" / "scripts" / "repo_clean.py"
+                    snap_out = pathlib.Path(td) / ".." / f"snap-{os.getpid()}.json"
+                    rc_proc = subprocess.run(
+                        [
+                            sys.executable,
+                            str(rc_script),
+                            "scan",
+                            "--repo",
+                            td,
+                            "--scope",
+                            "all",
+                            "--snapshot-out",
+                            str(snap_out),
+                        ],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    try:
+                        self.assertEqual(rc_proc.returncode, 0, f"repo_clean.py scan failed: {rc_proc.stderr}")
+                        rc_data = json.loads(rc_proc.stdout)
+                        by_name = {it["name"]: it["zone"] for it in rc_data["items"]}
+                        self.assertEqual(by_name.get("fix/old-retry"), "green", msg=by_name)
+                        self.assertEqual(by_name.get("PLAN-oauth-migration.md"), "yellow", msg=by_name)
+                        self.assertNotIn(".claude/agents/REVIEW-helper.md", by_name)
+                    finally:
+                        if snap_out.exists():
+                            snap_out.unlink()
+
+            grader_files = sorted(graders_dir.glob("*.md"))
+            self.assertGreaterEqual(len(grader_files), 2, f"{cdir.name} should define at least 2 graders")
+            for gpath in grader_files:
+                gfm, gbody = parse_frontmatter(gpath.read_text(encoding="utf-8"))
+                gtype = gfm.get("type", "")
+                self.assertIn(gtype, allowed_grader_types, f"{gpath}: invalid grader type {gtype!r}")
+                unknown_gkeys = set(gfm.keys()) - grader_allowed_keys[gtype]
+                self.assertEqual(unknown_gkeys, set(), f"{gpath}: unknown keys {unknown_gkeys}")
+                if "arm" in gfm:
+                    self.assertIn(gfm["arm"], ("with-only", "both"), f"{gpath}: invalid arm {gfm['arm']!r}")
+                if gtype == "tool_used":
+                    self.assertTrue(gfm.get("tool"), f"{gpath}: tool_used requires tool")
+                elif gtype == "regex":
+                    self.assertTrue(gfm.get("pattern"), f"{gpath}: regex requires pattern")
+                    if "match" in gfm:
+                        self.assertRegex(str(gfm["match"]), r"^(contains|not_contains|count:\d+)$")
+                elif gtype == "file_exists":
+                    self.assertTrue(gfm.get("path"), f"{gpath}: file_exists requires path")
+                elif gtype == "tool_order":
+                    self.assertTrue(gfm.get("before") and gfm.get("after"), f"{gpath}: tool_order requires before & after")
+                elif gtype == "llm":
+                    self.assertTrue(gbody.strip(), f"{gpath}: llm grader requires non-empty rubric criteria")
 
 
 if __name__ == "__main__":

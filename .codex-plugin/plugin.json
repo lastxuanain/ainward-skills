@@ -1,0 +1,43 @@
+{
+  "name": "ainward-skills",
+  "version": "1.2.0",
+  "description": "Low-cognitive-load, codebase-grounded, sharply scoped Agent Skills for software engineering.",
+  "author": {
+    "name": "Ainward",
+    "url": "https://github.com/lastxuanain"
+  },
+  "homepage": "https://github.com/lastxuanain/ainward-skills",
+  "repository": "https://github.com/lastxuanain/ainward-skills",
+  "license": "MIT",
+  "keywords": [
+    "agent-skills",
+    "code-review",
+    "plan-review",
+    "code-sync",
+    "repo-clean",
+    "worktree",
+    "frontend-craft",
+    "workflow"
+  ],
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "Ainward Skills",
+    "shortDescription": "Low-cognitive-load, codebase-grounded engineering Agent Skills",
+    "longDescription": "Seven sharply scoped Agent Skills covering proactive project evolution, pre-code alignment and execution plans, one-screen change walkthroughs, read-only 3D call-graph code review, script-backed semantic branch porting, offline worktree hygiene, and frontend UI craft.",
+    "developerName": "Ainward",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/lastxuanain/ainward-skills",
+    "defaultPrompt": [
+      "/plan-review align on the real root problem and build a complete execution plan before editing code",
+      "/agent-review run an independent read-only 3D call-chain audit on my recent changes",
+      "/repo-clean scan stale worktrees, merged branches, stashes, and scratch files safely"
+    ],
+    "logo": "./assets/icon.png",
+    "composerIcon": "./assets/icon.png"
+  }
+}

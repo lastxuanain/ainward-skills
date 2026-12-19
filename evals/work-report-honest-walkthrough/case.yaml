@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: work-report-honest-walkthrough
+description: Verify work-report groups HEAD changes functionally, surfaces candid trade-offs, marks unrun checks Not verified honestly, and ends with zero popups.
+tags: [work-report, walkthrough, verification-honesty]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 6
+  timeout_seconds: 150
+  allowed_tools: [Read, Glob, Grep, Bash, Skill]

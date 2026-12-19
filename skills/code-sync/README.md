@@ -27,7 +27,7 @@ flowchart LR
 
 - **Deterministic Git shell + AI semantic porting**: [`scripts/code_sync.py`](scripts/code_sync.py) (zero third-party deps, requires `git` + `python3`) runs `sense` (`--no-optional-locks` so parallel worktree `.git/index` mtimes stay untouched), `prepare` (safe `merge --ff-only` / `git fetch .` fast-forward, dirty mounted worktree protection, stale sibling worktree collision guard with opt-in `--reuse-temp-worktree`, private-gitdir `ainward-code-sync.json` marker for `repo-clean` interop, zero unprompted `git stash`), and `finish` (strict `--files` allowlist commit + non-`--force` temp-worktree removal).
 - **Strict bidirectional isolation**: Session-scoped syncs extract **only** edits/commits authored in the current conversation (stopping cleanly if zero edits exist instead of scanning `target..source`); target inspection reads only the latest snapshot and direct callers/peers without browsing unrelated parallel commit logs or touching unrelated dirty files.
-- **Proportional, clickable delivery**: Scales output length to change size with compact clickable basename links and honest check outcomes—suggesting [`/agent-review`](../agent-review/README.md) in 1 line only when non-trivial semantic rewrites or skipped temp-worktree checks warrant independent verification.
+- **Proportional, clickable delivery**: Scales output length to change size with compact clickable basename links and honest check outcomes—offering an in-card [`/agent-review`](../agent-review/README.md) step against the isolated temp worktree before committing whenever non-trivial semantic rewrites occurred or temp-worktree checks were skipped.
 
 ## Example Output
 
@@ -43,7 +43,8 @@ Synced `feat/order-timeout` → `main` (isolated temp worktree `../orders-sync-m
 
 [Single closing card]
 1. (Recommended) Commit synced files on `main` and remove temporary worktree
-2. Keep uncommitted changes and temporary worktree for manual inspection
+2. Run `/agent-review` on `../orders-sync-main` before committing
+3. Keep uncommitted changes and temporary worktree for manual inspection
 ```
 
 </details>

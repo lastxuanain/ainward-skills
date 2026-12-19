@@ -145,6 +145,8 @@ implementation steps, summary, rationale, excuses, or "tests pass" claims**:
   - `(Recommended) 一键修复全部 P0/P1 问题并验证`
   - `连同 P2 建议一并修复`
   - `暂不改代码，我自行处理`
-- When fixing: apply targeted edits in the main session and run fast local
-  checks; re-dispatch `agent-review` only for multi-file or architectural
-  fixes (localized fixes verified by targeted checks need no new subagent).
+- When fixing: apply targeted edits inside `<Target Workspace>` in the main
+  session (never `<cwd>` when auditing an external or sibling worktree) and run
+  fast local checks there; re-dispatch `agent-review` only for multi-file or
+  architectural fixes (localized fixes verified by targeted checks need no new
+  subagent).

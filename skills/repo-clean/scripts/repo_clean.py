@@ -94,8 +94,21 @@ PERSISTENT_AI_CONFIG_EXACT = {
 
 PERSISTENT_AI_CONFIG_PREFIXES = (
     ".cursor/rules/",
+    ".cursor/skills/",
+    ".cursor/agents/",
+    ".cursor/commands/",
     ".claude/skills/",
+    ".claude/agents/",
+    ".claude/commands/",
+    ".claude/rules/",
+    ".codex/skills/",
+    ".codex/agents/",
+    ".opencode/skills/",
+    ".opencode/agents/",
     ".agents/",
+    ".agent/",
+    "_agents/",
+    "_agent/",
 )
 
 GENERAL_DOC_EXCLUDED_PREFIXES = (

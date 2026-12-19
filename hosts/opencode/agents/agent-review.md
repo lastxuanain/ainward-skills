@@ -1,7 +1,8 @@
 ---
 description: >-
-  Independent read-only full-chain code and 3D call-graph regression reviewer
-  ("fix A, break B"). Never modifies repository files.
+  Read-only 3D call-graph regression reviewer ("fix A, break B"). Invoke only
+  via the agent-review skill for contamination-free scope & contracts. Never
+  modifies repository files.
 mode: subagent
 permission:
   edit: deny

@@ -227,9 +227,11 @@ class LinkScriptTestCase(unittest.TestCase):
             '{"plugins": {"ainward-skills@ainward-skills": []}}\n',
             encoding="utf-8",
         )
+        (self.fake_home / ".codex" / "plugins" / "cache" / "ainward-skills" / "ainward-skills").mkdir(parents=True)
         st = self.run_link("--no-local", "--status")
         self.assertIn("NOTE    Antigravity plugin also exists", st.stdout)
         self.assertIn("NOTE    Claude Code plugin ainward-skills@* is also installed", st.stdout)
+        self.assertIn("NOTE    Codex plugin ainward-skills@ainward-skills is also installed", st.stdout)
 
         # Re-link agents and verify --unlink removes both skills and repo agents while preserving local files
         self.run_link("--no-local")
@@ -237,6 +239,7 @@ class LinkScriptTestCase(unittest.TestCase):
         self.assertIn("UNLINK  agent:agent-review.md", un.stdout)
         self.assertIn("UNLINK  agent:agent-review.toml", un.stdout)
         self.assertNotIn("NOTE    Antigravity plugin", un.stdout)
+        self.assertNotIn("NOTE    Codex plugin", un.stdout)
         self.assertFalse(claude_ag.exists())
         self.assertFalse(codex_ag.exists())
         self.assertFalse(cursor_ag.exists())

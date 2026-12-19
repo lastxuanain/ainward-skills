@@ -20,7 +20,7 @@ flowchart LR
     C -- "fetch --prune 后重扫" --> A
 ```
 
-- **硬保护底线（`scan` 与 `clean` 双重强制）**：仅覆盖当前仓库与 `git worktree list` 关联检出；无条件保护当前活跃、主工作区与 `locked` worktree、`main`/`master`/`develop`/`dev`/`release/*`、远端 `origin` 分支、所有 Git 已跟踪文件、保留工作区内的 `.env*`、构建依赖缓存、`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursor/rules/**`/`.claude/skills/**`/`.agents/**` 等持久配置及 `SPEC*`/`DESIGN*`/`TODO*`/`NOTES*` 通用文档。
+- **硬保护底线（`scan` 与 `clean` 双重强制）**：仅覆盖当前仓库与 `git worktree list` 关联检出；无条件保护当前活跃、主工作区与 `locked` worktree、`main`/`master`/`develop`/`dev`/`release/*`、远端 `origin` 分支、所有 Git 已跟踪文件、保留工作区内的 `.env*`、构建依赖缓存、`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursor/{rules,skills,agents,commands}/**`/`.claude/{skills,agents,commands,rules}/**`/`.codex/{skills,agents}/**`/`.opencode/{skills,agents}/**`/`.agents/**`（含 `.agent/**`、`_agents/**`、`_agent/**`）等持久配置及 `SPEC*`/`DESIGN*`/`TODO*`/`NOTES*` 通用文档。
 - **确定性 `🟢` 与 AI 判读 `🟡` 严格分流**：
   - **Worktree `.env`/忽略文件哈希比对**：展开非缓存类忽略文件（含嵌套目录）并与主仓/当前保留 worktree 逐文件比对 SHA-256——字节完全一致的副本允许留在 `🟢` 直接清理（报告注明一致副本，不污染回收站），凡独占或内容有差异的文件归入 `🟡` 并在删前移入回收站/备份目录。
   - **严格 Stash、`code-sync` 临时工作区与空闲判定**：只读扫描全程启用 `git --no-optional-locks`（不触碰 `.git/index` 修改时间，不干扰并行会话锁），校验 reflog/提交/index/文件 mtime 全部静置 `>10 分钟`；Stash 仅在为空（含暂存区 `stash@{n}^2`）或工作区/暂存区（`^2`）/未跟踪树（`^3`）全部改动与 `<base_branch>`/`HEAD` 的 Git blob OID 完全一致时才进 `🟢`；对携带私有 gitdir 校验标记且干净静置的 `code-sync` 临时 worktree 识别为 `🟢`（`stale_code_sync_worktree`，仅删临时检出目录、绝不删除受保护分支）；未带标记的历史 `*-sync-*` 目录、未提交过的并行分支、含子模块的 worktree、`*.swp` 与窄匹配 AI 草稿（`PLAN*`、`docs/plans/`、`.claude/plans/` 等，并自动去重已注册的 Git worktree）全部留在 `🟡`。

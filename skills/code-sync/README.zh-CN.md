@@ -27,7 +27,7 @@ flowchart LR
 
 - **确定性 Git 外壳 + AI 语义移植**：[`scripts/code_sync.py`](scripts/code_sync.py)（零第三方依赖，需 `git` + `python3`）分别承担 `sense`（全程 `--no-optional-locks`，不污染并行 worktree `.git/index` 修改时间）、`prepare`（安全 `merge --ff-only`/`git fetch .` 快进、保护已挂载脏 worktree、拦截残留同名临时目录并支持用户确认后 `--reuse-temp-worktree` 复用、在私有 gitdir 写入 `ainward-code-sync.json` 供 `repo-clean` 识别、绝不擅自 `git stash`）与 `finish`（仅提交声明的白名单文件并无 `--force` 移除临时 worktree）。
 - **双向并行硬隔离**：同步“本次对话的改动”时仅提取本会话真实修改/提交（零编辑时主动提醒确认，绝不静默扫 `target..source` 兜底）；目标端仅读相关文件的最新快照与直接调用方，不泛扫并行提交历史，不碰无关脏文件。
-- **精炼透明交付**：随改动规模自适应输出篇幅，附可点击短文件名定位与真实测试状态（临时目录缺依赖跳测时如实说明并给出复跑命令；涉及复杂语义重写时提示可按需运行 [`/agent-review`](../agent-review/README.zh-CN.md)）。
+- **精炼透明交付**：随改动规模自适应输出篇幅，附可点击短文件名定位与真实测试状态（临时目录缺依赖跳测时如实说明并给出复跑命令；涉及复杂语义重写或跳测时，收尾确认卡直接提供提交前对隔离临时目录运行 [`/agent-review`](../agent-review/README.zh-CN.md) 的选项）。
 
 ## 真实输出示例
 
@@ -43,7 +43,8 @@ flowchart LR
 
 [收尾确认卡]
 1. (Recommended) 提交本次同步改动到 `main` 并清理临时 worktree
-2. 保留未提交改动与临时 worktree，由我手动检查
+2. 提交前先对 `../orders-sync-main` 运行 `/agent-review` 独立审查
+3. 保留未提交改动与临时 worktree，由我手动检查
 ```
 
 </details>
