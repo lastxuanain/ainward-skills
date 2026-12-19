@@ -30,7 +30,7 @@ flowchart LR
 ```
 
 - **4-Element Blueprint + 3 Anti-Handwaving Guarantees** (cuts conversational filler while keeping full engineering rigor; Turn 2 folds settled fork decisions into one standalone message that survives `/compact` or agent handoff):
-  1. **Intent, Course Correction & Non-Goals**: 2–3 plain sentences stating `Problem + Goal`, explicit `Non-Goals`, and candid `[file.ts](file:///...#L...)` pushback (`what is wrong → consequence → better alternative`) against architectural conflicts;
+  1. **Intent, Course Correction & Non-Goals**: 2–3 plain sentences stating `Problem + Goal`, crisp verbatim-quotable `Goal` / settled forks / `Non-Goals` lines (so Element 1 + Element 4 survive `/compact` and hand off verbatim into `/agent-review`), and candid `[file.ts](file:///...#L...)` pushback (`what is wrong → consequence → better alternative`) against architectural conflicts;
   2. **Complete File & Contract Inventory**: Every touched file tagged `[新增]`/`[修改]`/`[删除]` with clickable `[file.ts](file:///...#L...)` links and signature/type/schema/state contract changes (**bans `"etc. / update callers as needed / path/*"`**);
   3. **Ordered Execution Steps `1..N`**: Dependency-ordered steps with concrete logic changes and AI-owned error, edge-case, compatibility, and concurrency safeguards (**zero execution-time guesswork**);
   4. **Executable Verification Plan**: Exact copy-pasteable commands grounded in repo scripts + pass criteria, or explicit CLI/manual steps when no test harness exists (**bans vague `"run relevant tests"`**).

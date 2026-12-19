@@ -8,7 +8,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.2.1"
+  version: "2.2.2"
 ---
 
 # Plan Review (编码前本意对焦与完整执行方案收敛)
@@ -96,11 +96,14 @@ theater or prose fluff.
   tasks and fully itemized on multi-file tasks:
   1. **本意、纠偏与边界 (Intent, Course Correction & Non-Goals)**: 2–3 plain
      sentences in your own words stating the root `Problem` + observable
-     `Goal` *(plus the settled fork decision on Turn 2)*, explicit `Non-Goals`
-     (明确不碰的范围), and candid file-linked pushback
-     (`错在哪 → 后果 → 更优解` / what is wrong → consequence → better option)
-     whenever a premise conflicts with repo reality or reinvents existing
-     helpers (push back once; respect informed overrides).
+     `Goal`, followed by crisp, verbatim-quotable boundary lines (`Goal`,
+     `Settled Forks` / 已拍板分歧 when any, and explicit `Non-Goals` /
+     明确不碰的范围—so Element 1 + Element 4 survive `/compact` and can be
+     quoted verbatim into `/agent-review` without rewriting), plus candid
+     file-linked pushback (`错在哪 → 后果 → 更优解` / what is wrong →
+     consequence → better option) whenever a premise conflicts with repo
+     reality or reinvents existing helpers (push back once; respect informed
+     overrides).
   2. **全量改动文件与契约清单 (Complete File & Contract Inventory)**: every
      touched file tagged `[新增]` / `[修改]` / `[删除]` (new / modified /
      deleted) with a file link, its exact responsibility, and key

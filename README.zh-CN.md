@@ -24,7 +24,7 @@ flowchart LR
 | **[project-evolution](skills/project-evolution/README.zh-CN.md)** | 轻量、通用、最小必要约束的项目主动演进伙伴（不限领域）：不预设分析维度、固定流程或输出模板，基于实际证据与项目整体价值主动发现盲区、潜在需求、跨维度关联与机会，或深度质疑与拓展用户想法，仅在重要决策或实质性变更前停下确认授权。 | `/project-evolution`、`"项目演进"`、`"审视项目"`、`"拓展想法"`、`"what am I missing"`、`"explore this idea"` | [详情 →](skills/project-evolution/README.zh-CN.md) |
 | **[plan-review](skills/plan-review/README.zh-CN.md)** | 动笔前先读源码，用 2–3 句大白话还原真实痛点与目标（破除 XY 问题、带代码定位纠偏），仅对真分歧提问，交付自包含完整执行计划（全量文件与契约清单、有序步骤 `1..N`、可执行验收方案）。 | `/plan-review`、`"方案评审"`、`"需求纠偏"`、`"对齐需求"`、`"复述需求"`、`"in-your-own-words"` | [详情 →](skills/plan-review/README.zh-CN.md) |
 | **[work-report](skills/work-report/README.zh-CN.md)** | 改完代码后一屏按功能模块讲清改了什么（附可点击文件行号链接），主动用 `⚠️` 坦白临时变通与隐式假设，如实汇报验证结果。 | `/work-report`、`"向我汇报"`、`"工作汇报"`、`"汇报一下这次改动"` | [详情 →](skills/work-report/README.zh-CN.md) |
-| **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错（支持零污染透传用户已确认的 `Goal / 分叉结论 / Non-Goals / 验收命令` 契约，不夹带作者自辩），`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环；附带 Antigravity、Claude Code、Codex（OS 级只读沙箱）与 OpenCode 四宿主原生只读子 Agent 适配器。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |
+| **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错（支持零污染逐字引用用户已确认的 `Goal / 分叉结论 / Non-Goals / 验收命令` 契约，不夹带作者自辩），`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环；附带 Antigravity、Claude Code、Codex（OS 级只读沙箱）、OpenCode 与 Cursor（`readonly: true`）五宿主原生只读子 Agent 适配器。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |
 | **[code-sync](skills/code-sync/README.zh-CN.md)** | 脚本驱动的跨分支语义移植：由零依赖 Python 3 脚本确定性完成 `--no-optional-locks` 探测、安全快进/隔离 `worktree` 准备（含供 `repo-clean` 识别的私有 gitdir 标记）与白名单提交，AI 专注工程意图提炼与目标架构原生适配。 | `/code-sync`、`"代码同步"`、`"同步到分支"`、`"把改动同步到"` | [详情 →](skills/code-sync/README.zh-CN.md) |
 | **[repo-clean](skills/repo-clean/README.zh-CN.md)** | 脚本驱动的仓库与关联 `worktree` 清理流：用零依赖 Python 3 脚本确定性完成扫描、`.env` SHA-256 比对、`code-sync` 临时工作区安全识别、静置校验与 TOCTOU 防漂移执行，`🟢` 一键安全清理、`🟡` 预打包摘要给 AI 判读，附回收站/仓库外备份与 SHA 恢复回执。 | `/repo-clean`、`"清理仓库"`、`"清理工作区"`、`"清理 worktree"`、`"清理中间产物"` | [详情 →](skills/repo-clean/README.zh-CN.md) |
 
@@ -118,13 +118,15 @@ npx skills add lastxuanain/ainward-skills --skill plan-review --skill agent-revi
 npx skills update   # 后续同步更新
 ```
 
+> **关于 `agent-review` 子 Agent 的说明**：`npx skills` 仅安装 `skills/*`（含 `skills/agent-review/references/reviewer-charter.md`），**不会**安装各宿主的原生只读子 Agent 适配器；该模式下 `agent-review` 会自动按需懒加载宪章走回退路径。如需宿主层强制只读子 Agent，请使用方式二（`scripts/link.sh`，覆盖 Claude Code / Codex / OpenCode / Cursor）或方式三（原生插件，覆盖 Claude Code / Antigravity）。
+
 ### 方式二：Git 克隆 + `scripts/link.sh`（推荐，`git pull` 即刻生效）
 
 ```bash
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 
 # 自动识别本机已安装的 Agent（Antigravity / Claude Code / Codex / OpenCode / Cursor）
-# 同步建立全部技能及对应宿主的原生只读 agent-review 子 Agent 软链接（Claude / Codex / OpenCode）
+# 同步建立全部技能及对应宿主的原生只读 agent-review 子 Agent 软链接（Claude / Codex / OpenCode / Cursor）
 ~/ainward-skills/scripts/link.sh
 
 # 纯后端 / 基础设施开发者可排除前端自动规范、跳过子 Agent 同步，或按需指定子集 / 查看状态
@@ -134,11 +136,11 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --status
 ```
 
-选中 `agent-review` 时，`link.sh` 会自动将对应宿主的只读审查子 Agent 软链到 `~/.claude/agents/agent-review.md`（禁用 `Write`/`Edit`/`NotebookEdit`）、`~/.codex/agents/agent-review.toml`（OS 级 `sandbox_mode = "read-only"`）及 `~/.config/opencode/agents/agent-review.md`（`mode: subagent`、`permission: { edit: deny, task: deny }`），且绝不覆盖已有本地文件或异源软链。
+选中 `agent-review` 时，`link.sh` 会自动将对应宿主的只读审查子 Agent 软链到 `~/.claude/agents/agent-review.md`（禁用 `Write`/`Edit`/`NotebookEdit`）、`~/.codex/agents/agent-review.toml`（OS 级 `sandbox_mode = "read-only"`）、`~/.config/opencode/agents/agent-review.md`（`mode: subagent`、`permission: { edit: deny, task: deny }`）及 `~/.cursor/agents/agent-review.md`（`readonly: true`），且绝不覆盖已有本地文件或异源软链。*（Antigravity 通过 `link.sh` 仅软链技能目录；如需注册只读 `agents/agent-review.md`，请使用方式三原生插件安装。）*
 
 ### 方式三：原生 Plugin 安装（Claude Code 与 Antigravity）
 
-一键以版本化插件包安装全套 7 个技能并注册宿主原生只读 `agent-review` 子 Agent（宿主层禁用文件编辑工具、保留只读命令排查能力，并辅以 Part 2 与前后 `git status` 校验）：
+一键以版本化插件包安装全套 7 个技能并注册宿主原生只读 `agent-review` 子 Agent（宿主层禁用文件编辑工具、保留只读命令排查能力，并辅以 [`references/reviewer-charter.md`](skills/agent-review/references/reviewer-charter.md) 与前后 `git status` 校验）：
 - **Claude Code**：通过 `.claude-plugin/plugin.json` 的 `agents` 字段指向 [`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md)（禁用 `Write`/`Edit`/`NotebookEdit`）；插件模式下技能与子 Agent 带命名空间 `/ainward-skills:<skill>` 与 `ainward-skills:agent-review`。
 - **Antigravity**：直接加载仓库根 [`agents/agent-review.md`](agents/agent-review.md)（`subagent: true`、`mainAgent: false`、`tools: [read_file, run_command, manage_task]`，不含 `write_file`/`edit_file`）。
 
@@ -167,7 +169,7 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plu
 
 套件质量由两层互补防线共同保障：
 
-- **仓库内可复现确定性防线（`tests/` + CI）**：在 GitHub Actions 中跨 `ubuntu-latest`（Python `3.9` / `3.12` / `3.13`）与 `macos-latest`（`3.12`）运行零依赖校验（`bash -n scripts/link.sh`、`python3 scripts/sync_agents.py --check`、`python3 -m unittest discover -s tests -v`），覆盖 `code_sync.py` / `repo_clean.py` 的 Git、私有 marker 与 TOCTOU 安全契约、`scripts/link.sh` 技能与子 Agent 软链同步、Agent Skills 规范与常驻描述预算、中英文档一致性、插件图标规范及四宿主 `agent-review` 宪章一致性；发版前辅以宿主官方严格校验（`claude plugin validate . --strict --profile directory`、`agy plugin validate . --strict`）与 [tests/behavioral_smoke.md](tests/behavioral_smoke.md) 按需对抗冒烟。
+- **仓库内可复现确定性防线（`tests/` + CI）**：在 GitHub Actions 中跨 `ubuntu-latest`（Python `3.9` / `3.12` / `3.13`）与 `macos-latest`（`3.12`）运行零依赖校验（`bash -n scripts/link.sh`、`python3 scripts/sync_agents.py --check`、`python3 -m unittest discover -s tests -v`），覆盖 `code_sync.py` / `repo_clean.py` 的 Git、私有 marker 与 TOCTOU 安全契约、`scripts/link.sh` 技能与子 Agent 软链同步、Agent Skills 规范与常驻描述预算、中英文档一致性、插件图标规范及五宿主 `agent-review` 宪章一致性；发版前辅以宿主官方严格校验（`claude plugin validate . --strict --profile directory`、`agy plugin validate . --strict`）与 [tests/behavioral_smoke.md](tests/behavioral_smoke.md) 按需对抗冒烟。
 - **外部真实宿主对照评测（`ainward-skillops`，仓库外维护的内部评测平台）**：在隔离环境下面向真实宿主（OpenCode、DeepSeek Harness、Claude Code、Codex）持续运行 baseline vs. with-skill 对照实验，追踪 ITT / per-protocol 质量增益（Uplift）、自然触发率、Token 与耗时成本、散装技能与宿主原生只读子 Agent 效果对比，以及多分支 / worktree 场景下的 `repo-clean` / `code-sync` 遵循度。外部贡献者可直接通过上方仓库内测试与冒烟清单复现全部确定性门禁。
 
 ---
@@ -181,17 +183,19 @@ ainward-skills/
 ├── assets/
 │   └── icon.png            # 共享 512x512 插件图标（兼容 Claude Code 目录与 Antigravity）
 ├── agents/
-│   └── agent-review.md     # Antigravity 原生只读代码审查子 Agent（由 SKILL.md Part 2 同步生成）
+│   └── agent-review.md     # Antigravity 原生只读代码审查子 Agent（由 references/reviewer-charter.md 同步生成）
 ├── hosts/
 │   ├── claude/agents/      # Claude Code 只读代码审查子 Agent（插件重定向与 ~/.claude/agents/）
 │   ├── codex/agents/       # Codex 只读审查子 Agent TOML（OS 只读沙箱，~/.codex/agents/）
-│   └── opencode/agents/    # OpenCode 只读审查子 Agent（~/.config/opencode/agents/）
+│   ├── opencode/agents/    # OpenCode 只读审查子 Agent（~/.config/opencode/agents/）
+│   └── cursor/agents/      # Cursor 只读审查子 Agent（readonly: true，~/.cursor/agents/）
 ├── scripts/
 │   ├── link.sh             # 多 Agent 技能与宿主子 Agent 软链同步、子集筛选与失效链接清理脚本
-│   └── sync_agents.py      # 从 SKILL.md Part 2 单源同步并校验四宿主适配器的零依赖脚本
+│   └── sync_agents.py      # 从 references/reviewer-charter.md 单源同步并校验五宿主适配器的零依赖脚本
 ├── skills/
 │   └── <skill-name>/
 │       ├── SKILL.md        # Agent 读取的精炼核心指令
+│       ├── references/     # 可选按需懒加载参考规范（如 agent-review 审查宪章单源）
 │       ├── scripts/        # 可选零依赖确定性辅助脚本（repo-clean、code-sync）
 │       ├── README.md       # 英文说明（含折叠真实输出示例）
 │       └── README.zh-CN.md # 中文说明（含折叠真实输出示例）

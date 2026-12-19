@@ -167,6 +167,7 @@ class LinkScriptTestCase(unittest.TestCase):
         (self.fake_home / ".claude" / "agents").mkdir(parents=True)
         (self.fake_home / ".codex").mkdir(parents=True)
         (self.fake_home / ".config" / "opencode" / "agents").mkdir(parents=True)
+        (self.fake_home / ".cursor").mkdir(parents=True)
 
         # Existing local non-symlink agent in OpenCode must be preserved; broken repo agent symlink cleaned.
         local_oc = self.fake_home / ".config" / "opencode" / "agents" / "agent-review.md"
@@ -174,21 +175,25 @@ class LinkScriptTestCase(unittest.TestCase):
         broken_claude_agent = self.fake_home / ".claude" / "agents" / "removed-agent.md"
         broken_claude_agent.symlink_to(HOSTS_ROOT / "claude" / "agents" / "removed-agent.md")
 
-        # Dry-run must not create ~/.codex/agents or mutate anything
+        # Dry-run must not create ~/.codex/agents or ~/.cursor/agents or mutate anything
         dry = self.run_link("--no-local", "--dry-run")
         self.assertIn("[dry-run] LINK    agent:agent-review.md", dry.stdout)
         self.assertIn("[dry-run] LINK    agent:agent-review.toml", dry.stdout)
         self.assertFalse((self.fake_home / ".codex" / "agents").exists())
+        self.assertFalse((self.fake_home / ".cursor" / "agents").exists())
         self.assertTrue(broken_claude_agent.is_symlink())
 
-        # Real sync links Claude & Codex agents, skips local OpenCode file, prunes broken Claude link
+        # Real sync links Claude, Codex & Cursor agents, skips local OpenCode file, prunes broken Claude link
         res = self.run_link("--no-local")
         claude_ag = self.fake_home / ".claude" / "agents" / "agent-review.md"
         codex_ag = self.fake_home / ".codex" / "agents" / "agent-review.toml"
+        cursor_ag = self.fake_home / ".cursor" / "agents" / "agent-review.md"
         self.assertTrue(claude_ag.is_symlink())
         self.assertEqual(claude_ag.resolve(), (HOSTS_ROOT / "claude" / "agents" / "agent-review.md").resolve())
         self.assertTrue(codex_ag.is_symlink())
         self.assertEqual(codex_ag.resolve(), (HOSTS_ROOT / "codex" / "agents" / "agent-review.toml").resolve())
+        self.assertTrue(cursor_ag.is_symlink())
+        self.assertEqual(cursor_ag.resolve(), (HOSTS_ROOT / "cursor" / "agents" / "agent-review.md").resolve())
         self.assertFalse(broken_claude_agent.is_symlink())
         self.assertIn("SKIP    agent:agent-review.md (existing non-symlink", res.stdout)
         self.assertEqual(local_oc.read_text(encoding="utf-8"), "# custom local opencode reviewer\n")
@@ -200,15 +205,18 @@ class LinkScriptTestCase(unittest.TestCase):
         self.assertIn("PRUNE   agent:agent-review.toml", res_ex.stdout)
         self.assertFalse(claude_ag.exists())
         self.assertFalse(codex_ag.exists())
+        self.assertFalse(cursor_ag.exists())
         self.assertTrue(local_oc.is_file())
 
         # Re-link, then opt out with --no-agents --prune
         self.run_link("--no-local")
         self.assertTrue(claude_ag.is_symlink())
+        self.assertTrue(cursor_ag.is_symlink())
         res_noag = self.run_link("--no-local", "--no-agents", "--prune")
         self.assertIn("PRUNE   agent:agent-review.md", res_noag.stdout)
         self.assertFalse(claude_ag.exists())
         self.assertFalse(codex_ag.exists())
+        self.assertFalse(cursor_ag.exists())
         self.assertTrue((self.fake_home / ".claude" / "skills" / "agent-review").is_symlink())
 
         # Plugin coexistence NOTE appears in --status when native plugins are also present,
@@ -231,6 +239,7 @@ class LinkScriptTestCase(unittest.TestCase):
         self.assertNotIn("NOTE    Antigravity plugin", un.stdout)
         self.assertFalse(claude_ag.exists())
         self.assertFalse(codex_ag.exists())
+        self.assertFalse(cursor_ag.exists())
         self.assertTrue(local_oc.is_file())
 
         # .link.local AGENTS=false suppresses agent symlinking
@@ -239,11 +248,12 @@ class LinkScriptTestCase(unittest.TestCase):
         shutil.copy2(LINK_SCRIPT, mirror / "scripts" / "link.sh")
         (mirror / "skills").symlink_to(SKILLS_ROOT)
         (mirror / "hosts").symlink_to(HOSTS_ROOT)
-        (mirror / ".link.local").write_text("TARGETS=claude,codex\nAGENTS=false\n", encoding="utf-8")
+        (mirror / ".link.local").write_text("TARGETS=claude,codex,cursor\nAGENTS=false\n", encoding="utf-8")
         self.run_link(script_path=mirror / "scripts" / "link.sh")
         self.assertTrue((self.fake_home / ".claude" / "skills" / "agent-review").is_symlink())
         self.assertFalse(claude_ag.exists())
         self.assertFalse(codex_ag.exists())
+        self.assertFalse(cursor_ag.exists())
 
 
 if __name__ == "__main__":

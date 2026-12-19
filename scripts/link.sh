@@ -22,7 +22,7 @@ Usage: ./scripts/link.sh [options]
   --skills <csv>    Skill names to include (default: all under skills/)
   --exclude <csv>   Skill names to skip (e.g. frontend-craft)
   --with-agents     Sync host-native subagent adapters for selected skills (default)
-  --no-agents       Skip syncing host-native subagent adapters (claude/codex/opencode)
+  --no-agents       Skip syncing host-native subagent adapters (claude/codex/opencode/cursor)
   --prune           Remove excluded repo symlinks (broken repo symlinks are always cleaned)
   --no-prune        Keep excluded repo symlinks
   --unlink          Remove all symlinks pointing into this repo from selected targets
@@ -55,6 +55,7 @@ agent_target_dir_for() {
     claude)   printf '%s/.claude/agents' "$HOME" ;;
     codex)    printf '%s/.codex/agents' "$HOME" ;;
     opencode) printf '%s/.config/opencode/agents' "$HOME" ;;
+    cursor)   printf '%s/.cursor/agents' "$HOME" ;;
     *)        return 1 ;;
   esac
 }
@@ -64,6 +65,7 @@ agent_source_dir_for() {
     claude)   printf '%s/claude/agents' "$HOSTS_ROOT" ;;
     codex)    printf '%s/codex/agents' "$HOSTS_ROOT" ;;
     opencode) printf '%s/opencode/agents' "$HOSTS_ROOT" ;;
+    cursor)   printf '%s/cursor/agents' "$HOSTS_ROOT" ;;
     *)        return 1 ;;
   esac
 }
@@ -257,7 +259,7 @@ for target in "${TARGETS[@]}"; do
     done
   fi
 
-  # Optional host-native subagent adapters (claude/codex/opencode), coupled to selected skills.
+  # Optional host-native subagent adapters (claude/codex/opencode/cursor), coupled to selected skills.
   adir="$(agent_target_dir_for "$target" 2>/dev/null || true)"
   asrc_dir="$(agent_source_dir_for "$target" 2>/dev/null || true)"
   if [ -n "$adir" ] && [ -n "$asrc_dir" ] && [ -d "$asrc_dir" ]; then

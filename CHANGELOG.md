@@ -4,6 +4,45 @@ All notable suite-level milestones for **Ainward Skills** are documented in this
 
 Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.0.0`, while each individual skill under `skills/<name>/SKILL.md` continues to evolve its own `metadata.version` independently.
 
+## [1.2.0] - 2026-12-19
+
+Lazy-loaded reviewer charter SSOT (`skills/agent-review/references/reviewer-charter.md`), OS read-only sandbox fallback protocol (Codex / Cursor / read-only containers), 5th host-native read-only adapter for Cursor, verbatim zero-disk `plan-review` ↔ `agent-review` acceptance contract handoff across `/compact`, and clarified `npx skills` vs. native subagent distribution docs.
+
+### Skill Versions Included
+
+| Skill | Version | Highlights in `1.2.0` |
+|-------|---------|-----------------------|
+| `project-evolution` | `1.0.0` | Fixed stale line citation (`test_skills_lint.py:35-36`) in bilingual READMEs; `SKILL.md` unchanged |
+| `plan-review` | `2.2.2` | Added crisp verbatim-quotable `Goal` / `Settled Forks` / `Non-Goals` boundary lines in Element 1 for zero-rewrite handoff across `/compact` and `/agent-review` |
+| `work-report` | `2.2.1` | Unchanged from `1.0.0` |
+| `agent-review` | `2.5.0` | Extracted reviewer charter SSOT to `references/reviewer-charter.md` (lazy-loaded on fallback, `-31%` `SKILL.md` overhead & zero inline reviewer persona), added OS read-only sandbox fallback protocol, added 5th host Cursor adapter (`readonly: true`), and enforced verbatim contract quoting with `Unconfirmed (compacted/unavailable)` handling |
+| `code-sync` | `3.1.1` | Unchanged from `1.1.0` |
+| `repo-clean` | `3.2.0` | Unchanged from `1.1.0` |
+| `frontend-craft` | `2.2.0` | Unchanged from `1.0.0` (kept bundled in the 7-in-1 suite) |
+
+### Added
+
+- **5th host-native read-only adapter for Cursor (`hosts/cursor/agents/agent-review.md`)**:
+  - Extended `scripts/sync_agents.py` to generate and `--check` 5 host adapters (Antigravity, Claude Code, Codex, OpenCode, and Cursor with minimal documented keys `name` / `description` / `readonly: true`) from the new SSOT `skills/agent-review/references/reviewer-charter.md`.
+  - Extended `scripts/link.sh` and `tests/test_link.py` to auto-symlink `~/.cursor/agents/agent-review.md` alongside Claude Code, Codex, and OpenCode (covering `--dry-run`, `--exclude`, `--no-agents`, `--prune`, `--unlink`, and `.link.local`).
+- **OS read-only sandbox fallback protocol (`agent-review` `v2.5.0`)**:
+  - Added an explicit fallback rule in `skills/agent-review/references/reviewer-charter.md` (synced to all 5 host adapters) for OS-level read-only sandboxes such as Codex `sandbox_mode = "read-only"` and Cursor `readonly: true`: when checks fail with `EROFS`, `EPERM`, `Operation not permitted`, `Read-only file system`, or `No usable temporary directory`, reviewers treat it as a sandbox limit—never a code bug—without retrying or redirecting writes into the workspace, record `Not verified: <command> — read-only sandbox blocked temp/cache writes`, run pure in-memory checks that succeed without writes, and complete the full static 3D review.
+- **Role-bleed & charter parity lint guards (`tests/test_skills_lint.py`, `tests/behavioral_smoke.md`)**:
+  - Added an explicit regression assertion ensuring the 2nd-person reviewer persona never leaks back into `skills/agent-review/SKILL.md`, validated all 5 host adapters including Cursor, normalized whitespace matching in redline checks, and added `/compact` contract fidelity and read-only sandbox fallback rows to `tests/behavioral_smoke.md`.
+
+### Changed
+
+- **Lazy-loaded `agent-review` charter SSOT**: Moved Part 2 out of `skills/agent-review/SKILL.md` into `skills/agent-review/references/reviewer-charter.md` so pre-registered host subagents skip loading the charter in the main session (cutting `SKILL.md` from `219` to `150` lines / `-30.7%` chars) while standalone/fallback installs read `references/reviewer-charter.md` on demand.
+- **Verbatim zero-disk `plan-review` ↔ `agent-review` contract handoff**: Aligned `plan-review` (`v2.2.2`) Element 1 to output quotable `Goal` / `Settled Forks` / `Non-Goals` lines, and tightened `agent-review` (`v2.5.0`) to quote confirmed contract fields and user-authored overrides verbatim while explicitly marking compacted/unrecoverable fields `Unconfirmed (compacted/unavailable)` rather than reconstructing them from memory.
+- **Distribution & bilingual documentation parity**: Clarified under Option 1 in `README.md`, `README.zh-CN.md`, and `skills/agent-review/README*.md` that `npx skills` installs `skills/*` only (without host-native read-only subagent adapters), documented that `scripts/link.sh` links skills only for Antigravity (use Option 3 Native Plugin for `agents/agent-review.md`), and updated repository tree and host tables to reflect all 5 hosts and `references/`.
+
+### Fixed
+
+- Fixed the before/after workspace status command in `skills/agent-review/references/reviewer-charter.md` (and all 5 synced adapters) to include `--no-optional-locks` (`git -C <Target Workspace> --no-optional-locks status --porcelain`), eliminating unnecessary `.git/index.lock` contention in writable workspaces and lockfile write attempts in read-only sandboxes.
+- Fixed stale line-number citations (`test_skills_lint.py:21-22` → `test_skills_lint.py:35-36`) in `skills/project-evolution/README.md` and `skills/project-evolution/README.zh-CN.md`.
+
+---
+
 ## [1.1.0] - 2026-12-18
 
 Multi-host read-only subagent adapters across Antigravity, Claude Code, Codex, and OpenCode; contamination-free approved acceptance contract handoff in `agent-review`; deterministic `code_sync.py` edge-case fixes; shared plugin icon; and broadened Python `3.9+` CI matrix.

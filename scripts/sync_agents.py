@@ -2,13 +2,14 @@
 """Generate or verify host-specific read-only agent-review adapters from SSOT.
 
 Single Source of Truth (SSOT):
-  skills/agent-review/SKILL.md -> Part 2 (Independent Reviewer Charter)
+  skills/agent-review/references/reviewer-charter.md
 
 Generated host adapters:
   - agents/agent-review.md                  (Antigravity native plugin root)
   - hosts/claude/agents/agent-review.md     (Claude Code plugin & ~/.claude/agents/)
   - hosts/codex/agents/agent-review.toml    (Codex ~/.codex/agents/, OS read-only sandbox)
   - hosts/opencode/agents/agent-review.md   (OpenCode V2 ~/.config/opencode/agents/)
+  - hosts/cursor/agents/agent-review.md     (Cursor ~/.cursor/agents/, readonly: true)
 
 Zero third-party dependencies (Python 3.9+ standard library only).
 """
@@ -22,8 +23,8 @@ import sys
 from typing import Dict, List, Sequence, Tuple
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
-SSOT_SKILL_PATH = REPO_ROOT / "skills" / "agent-review" / "SKILL.md"
-PART2_HEADING = "## Part 2: Independent Reviewer Charter (Subagent Specification)"
+SSOT_CHARTER_PATH = REPO_ROOT / "skills" / "agent-review" / "references" / "reviewer-charter.md"
+CHARTER_HEADING = "# Independent Reviewer Charter"
 
 AGENT_NAME = "agent-review"
 AGENT_DESCRIPTION = (
@@ -37,14 +38,15 @@ AGENT_DESCRIPTION_YAML = (
 )
 
 
-def extract_part2_charter(skill_path: pathlib.Path = SSOT_SKILL_PATH) -> str:
-    """Extract the exact Part 2 reviewer charter body from skills/agent-review/SKILL.md."""
-    text = skill_path.read_text(encoding="utf-8")
-    if PART2_HEADING not in text:
-        raise ValueError(f"Missing {PART2_HEADING!r} in {skill_path}")
-    charter = text.split(PART2_HEADING, 1)[1].strip()
+def load_reviewer_charter(charter_path: pathlib.Path = SSOT_CHARTER_PATH) -> str:
+    """Load the exact reviewer charter from skills/agent-review/references/reviewer-charter.md."""
+    if not charter_path.is_file():
+        raise FileNotFoundError(f"Missing SSOT reviewer charter: {charter_path}")
+    charter = charter_path.read_text(encoding="utf-8").strip()
     if not charter:
-        raise ValueError(f"Empty Part 2 charter in {skill_path}")
+        raise ValueError(f"Empty reviewer charter in {charter_path}")
+    if not charter.startswith(CHARTER_HEADING):
+        raise ValueError(f"Reviewer charter in {charter_path} must start with {CHARTER_HEADING!r}")
     return charter
 
 
@@ -97,8 +99,8 @@ def render_codex_agent(charter: str) -> str:
     desc_toml = json.dumps(AGENT_DESCRIPTION, ensure_ascii=False)
     body_toml = escape_toml_multiline_basic(charter)
     return (
-        "# Generated from skills/agent-review/SKILL.md Part 2 via scripts/sync_agents.py.\n"
-        "# Do not edit manually; update SKILL.md Part 2 and rerun scripts/sync_agents.py.\n"
+        "# Generated from skills/agent-review/references/reviewer-charter.md via scripts/sync_agents.py.\n"
+        "# Do not edit manually; update references/reviewer-charter.md and rerun scripts/sync_agents.py.\n"
         f'name = "{AGENT_NAME}"\n'
         f"description = {desc_toml}\n"
         'sandbox_mode = "read-only"\n'
@@ -124,13 +126,29 @@ def render_opencode_agent(charter: str) -> str:
     )
 
 
+def render_cursor_agent(charter: str) -> str:
+    # Cursor subagents (~/.cursor/agents/<name>.md): minimal strictly documented keys only.
+    # `model` defaults to `inherit` and `is_background` defaults to `false`.
+    return (
+        "---\n"
+        f"name: {AGENT_NAME}\n"
+        f"{AGENT_DESCRIPTION_YAML}\n"
+        "readonly: true\n"
+        "---\n\n"
+        f"{charter}\n"
+    )
+
+
 def expected_outputs(repo_root: pathlib.Path = REPO_ROOT) -> Dict[pathlib.Path, str]:
-    charter = extract_part2_charter(repo_root / "skills" / "agent-review" / "SKILL.md")
+    charter = load_reviewer_charter(
+        repo_root / "skills" / "agent-review" / "references" / "reviewer-charter.md"
+    )
     return {
         repo_root / "agents" / "agent-review.md": render_antigravity_agent(charter),
         repo_root / "hosts" / "claude" / "agents" / "agent-review.md": render_claude_agent(charter),
         repo_root / "hosts" / "codex" / "agents" / "agent-review.toml": render_codex_agent(charter),
         repo_root / "hosts" / "opencode" / "agents" / "agent-review.md": render_opencode_agent(charter),
+        repo_root / "hosts" / "cursor" / "agents" / "agent-review.md": render_cursor_agent(charter),
     }
 
 
@@ -154,12 +172,15 @@ def sync_or_check(repo_root: pathlib.Path = REPO_ROOT, *, check_only: bool = Fal
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="sync_agents.py",
-        description="Sync or check host-specific agent-review adapters against skills/agent-review/SKILL.md Part 2.",
+        description=(
+            "Sync or check host-specific agent-review adapters against "
+            "skills/agent-review/references/reviewer-charter.md."
+        ),
     )
     parser.add_argument(
         "--check",
         action="store_true",
-        help="Verify all host adapters match SKILL.md Part 2 without modifying files (exit 1 on drift).",
+        help="Verify all host adapters match references/reviewer-charter.md without modifying files (exit 1 on drift).",
     )
     args = parser.parse_args(argv)
 
@@ -170,7 +191,10 @@ def main(argv: Sequence[str] | None = None) -> int:
             for rel in changed:
                 print(f"  - {rel}", file=sys.stderr)
             return 1
-        print(f"OK: all {len(ok)} host agent adapters are in sync with skills/agent-review/SKILL.md Part 2.")
+        print(
+            f"OK: all {len(ok)} host agent adapters are in sync with "
+            "skills/agent-review/references/reviewer-charter.md."
+        )
         return 0
 
     for rel in changed:

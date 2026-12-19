@@ -242,6 +242,7 @@ class SkillsLintTestCase(unittest.TestCase):
         required_markers = {
             "plan-review": [
                 "Read-only until the complete plan is confirmed",
+                "verbatim-quotable",
                 "Non-Goals",
                 "git commit",
             ],
@@ -253,12 +254,12 @@ class SkillsLintTestCase(unittest.TestCase):
             ],
             "agent-review": [
                 "never modifies the repository",
+                "references/reviewer-charter.md",
                 "Contamination-Free Dispatch Packet",
                 "Approved Acceptance Contract",
+                "quote verbatim",
+                "Unconfirmed (compacted/unavailable)",
                 "Non-Goals",
-                "Never treat an approved plan as a ceiling or safety shield",
-                "agreed verification commands",
-                "--no-optional-locks",
                 "[推测]",
                 "agents/agent-review.md",
             ],
@@ -291,13 +292,45 @@ class SkillsLintTestCase(unittest.TestCase):
         }
         for skill_name, markers in required_markers.items():
             path = SKILLS_DIR / skill_name / "SKILL.md"
-            text = path.read_text(encoding="utf-8")
+            text = re.sub(r"\s+", " ", path.read_text(encoding="utf-8"))
             for marker in markers:
                 self.assertIn(
                     marker,
                     text,
                     f"Behavioral redline {marker!r} missing from skills/{skill_name}/SKILL.md",
                 )
+
+        # Prevent orchestrator/reviewer role-bleed by ensuring the 2nd-person reviewer persona
+        # stays isolated in references/reviewer-charter.md rather than inline in SKILL.md.
+        agent_review_skill = re.sub(
+            r"\s+", " ", (SKILLS_DIR / "agent-review" / "SKILL.md").read_text(encoding="utf-8")
+        )
+        self.assertNotIn(
+            "You are an Independent Code & Architecture Reviewer",
+            agent_review_skill,
+            "Reviewer persona must stay in skills/agent-review/references/reviewer-charter.md, not inline in SKILL.md",
+        )
+
+        charter_path = SKILLS_DIR / "agent-review" / "references" / "reviewer-charter.md"
+        self.assertTrue(charter_path.is_file(), f"Missing SSOT reviewer charter: {charter_path}")
+        charter_text = re.sub(r"\s+", " ", charter_path.read_text(encoding="utf-8"))
+        for marker in (
+            "You are an Independent Code & Architecture Reviewer",
+            "without modifying the repository",
+            "Never treat an approved plan as a ceiling or safety shield",
+            "agreed verification commands",
+            "--no-optional-locks",
+            "Read-only sandbox fallback",
+            "No usable temporary directory",
+            "read-only sandbox blocked temp/cache writes",
+            "Unconfirmed (compacted/unavailable)",
+            "[推测]",
+        ):
+            self.assertIn(
+                marker,
+                charter_text,
+                f"Reviewer charter redline {marker!r} missing from skills/agent-review/references/reviewer-charter.md",
+            )
 
     def test_plugin_manifests_and_changelog_parity(self) -> None:
         claude_plugin_path = REPO_ROOT / ".claude-plugin" / "plugin.json"
@@ -387,11 +420,14 @@ class SkillsLintTestCase(unittest.TestCase):
         self.assertEqual(
             drifted,
             [],
-            f"Host agent adapters drifted from skills/agent-review/SKILL.md Part 2: {drifted} (run scripts/sync_agents.py)",
+            "Host agent adapters drifted from skills/agent-review/references/reviewer-charter.md: "
+            f"{drifted} (run scripts/sync_agents.py)",
         )
-        self.assertEqual(len(synced), 4)
+        self.assertEqual(len(synced), 5)
 
-        expected_charter = sync_agents.extract_part2_charter(SKILLS_DIR / "agent-review" / "SKILL.md")
+        expected_charter = sync_agents.load_reviewer_charter(
+            SKILLS_DIR / "agent-review" / "references" / "reviewer-charter.md"
+        )
 
         # 1. Antigravity native plugin root: agents/agent-review.md
         agy_path = REPO_ROOT / "agents" / "agent-review.md"
@@ -451,6 +487,15 @@ class SkillsLintTestCase(unittest.TestCase):
         self.assertEqual(ofm.get("mode"), "subagent")
         self.assertEqual(ofm.get("permission"), {"edit": "deny", "task": "deny"})
         self.assertEqual(obody.strip(), expected_charter)
+
+        # 5. Cursor adapter: hosts/cursor/agents/agent-review.md (minimal keys + readonly: true)
+        cur_path = REPO_ROOT / "hosts" / "cursor" / "agents" / "agent-review.md"
+        self.assertTrue(cur_path.is_file(), "Missing Cursor subagent hosts/cursor/agents/agent-review.md")
+        cur_fm, cur_body = parse_frontmatter(cur_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(cur_fm.keys()), {"name", "description", "readonly"})
+        self.assertEqual(cur_fm.get("name"), "agent-review")
+        self.assertEqual(cur_fm.get("readonly"), "true")
+        self.assertEqual(cur_body.strip(), expected_charter)
 
 
 if __name__ == "__main__":
