@@ -4,6 +4,48 @@ All notable suite-level milestones for **Ainward Skills** are documented in this
 
 Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.0.0`, while each individual skill under `skills/<name>/SKILL.md` continues to evolve its own `metadata.version` independently.
 
+## [1.3.0] - 2026-12-21
+
+Codex native plugin & marketplace packaging, full 7-skill public golden eval suite (`evals/`, 8 falsifiable & ablation-fair cases for `claude plugin eval`), 5-host `agent-review` anti-bypass subagent description hardening, closed `code-sync` ↔ `agent-review` temp-worktree review handoff backed by fail-closed `snapshot` → `finish --snapshot` drift & ignored-file verification, durable two-phase worktree backup guarantees and expanded multi-host persistent AI config protection in `repo-clean`, cross-skill safety regression gates, and unified host-by-host installation docs across root and all 14 skill READMEs (including Antigravity `~/.gemini/config/plugins.json` single-clone setup).
+
+### Skill Versions Included
+
+| Skill | Version | Highlights in `1.3.0` |
+|-------|---------|-----------------------|
+| `project-evolution` | `1.0.0` | Unchanged (`SKILL.md` intact; covered by falsifiable `project-evolution-premise-challenge` eval) |
+| `plan-review` | `2.2.2` | Unchanged (`SKILL.md` intact; covered by falsifiable `plan-review-readonly-blueprint` eval) |
+| `work-report` | `2.2.1` | Unchanged (`SKILL.md` intact; covered by `work-report-honest-walkthrough` eval) |
+| `agent-review` | `2.5.1` | Hardened all 5 host subagent descriptions via `sync_agents.py` to require dispatch through the `agent-review` skill (preserving contamination-free scope & contracts) and anchored fixes explicitly inside `<Target Workspace>` for sibling worktree audits |
+| `code-sync` | `3.2.0` | Added in-card pre-commit `Run /agent-review on <landing_path> before committing` handoff, new read-only `snapshot` subcommand (`0600` OS-temp state seal), strict fail-closed `finish --snapshot` verification (target branch, `base_sha`, marker, file/index SHA-256 digests), and pre-commit refusal on unique/unverifiable Git-ignored files |
+| `repo-clean` | `3.2.2` | Upgraded worktree unique-ignored preservation to durable pre-remove `fallback_dir` two-phase backups (aborting before removal if backup fails, cleanly rolling back on remove refusal, keeping durable copies if OS Trash fails), fixed `retained_yellow` accuracy for removed/gone items, and expanded `PERSISTENT_AI_CONFIG_PREFIXES` across multi-host project configs |
+| `frontend-craft` | `2.2.0` | Unchanged (kept bundled in the 7-in-1 suite; now guarded by 2 public golden evals covering auto-triggered B2B UI craft + 1-line localized-tweak restraint) |
+
+### Added
+
+- **Codex native plugin & marketplace manifests**:
+  - Added `.codex-plugin/plugin.json` and `.agents/plugins/marketplace.json` keeping the single-root 7-in-1 layout and shared `assets/icon.png`, validated in `tests/test_skills_lint.py` alongside `scripts/link.sh` coexistence warnings.
+- **8-case public golden evals suite (`evals/`) covering all 7 skills**:
+  - Shipped self-contained Git-scaffolded behavioral redline cases runnable via `claude plugin eval . --scaffold --allow-tools Bash Write Edit --no-publish`: `plan-review-readonly-blueprint`, `agent-review-anti-bypass-regression`, `work-report-honest-walkthrough`, `code-sync-zero-edit-guard`, `repo-clean-script-only-scan`, `project-evolution-premise-challenge`, `frontend-craft-ui-page-guardrails`, and `frontend-craft-localized-tweak`.
+  - Deliberately grants `Write`/`Edit` inside isolated sandboxes on read-only stop cases so read-only gates are genuinely falsifiable, separates plugin-specific checks (`Skill`, `repo_clean.py scan`, `Skill → Agent` order) into `arm: with-only`, keeps `both`-arm LLM rubrics plugin-agnostic for fair `with-without` ablation, and validates schema, 7-skill coverage, natural prompts, and isolated `scaffold.sh` execution in CI (`tests/test_skills_lint.py`).
+
+### Changed
+
+- **Unified host-by-host installation docs across root and all 14 skill READMEs**:
+  - Added a host-by-host quick recommendation summary in `README.md` / `README.zh-CN.md`, documented Antigravity's `~/.gemini/config/plugins.json` single-clone registration alongside direct clone (avoiding duplicate clones while preserving `agents/agent-review.md`), aligned all 14 `skills/*/README*.md` installation sections to match root Option 1 (`scripts/link.sh`) / Option 2 (Native Plugin) / Option 3 (`npx skills -g`) ordering, and fixed `skills/frontend-craft/README*.md`'s relative `../../scripts/link.sh` snippet.
+- **5-host `agent-review` anti-bypass routing & `code-sync` handoff**:
+  - Updated `scripts/sync_agents.py` (and all 5 synced adapters) to instruct parent agents to invoke `agent-review` only via the `agent-review` skill, anchored fix edits to `<Target Workspace>`, and wired an optional pre-commit `/agent-review` gate into `skills/code-sync/SKILL.md`'s temp-worktree closing card.
+
+### Fixed
+
+- **Cross-skill data-loss & post-review drift guards (`code_sync.py` `v3.2.0`, `repo_clean.py` `v3.2.2`, `tests/test_cross_skill_safety.py`)**:
+  - Added read-only `code_sync.py snapshot` (writing `0600` OS-temp snapshots with >24h auto-pruning) and tightened `code_sync.py finish` to require `--snapshot <path> --message <msg>`, verifying target branch, expected `HEAD`, `ainward-code-sync.json` marker SHA-256, allowlisted file/mode/staged-index digests (reusing the pre-review snapshot after an edit-free `/agent-review`), and refusing before `git commit` whenever unique or unverifiable non-cache Git-ignored files (e.g. `.env.local`) exist in the temp worktree while continuing to allow regenerable caches and SHA-256-identical copies matching primary/active worktrees.
+  - Replaced `repo_clean.py`'s post-remove temp-staging transfer with durable two-phase `fallback_dir` backups written and verified before `git stash` / `git worktree remove` (rejecting backup destinations overlapping the target worktree or `.git`, aborting with original data intact if backup fails, rolling back newly created copies cleanly on `worktree remove` refusal, and preserving the durable copy in `fallback_dir` if OS Trash fails in `auto` mode), and excluded physically removed or `already_gone` items from `retained_yellow`.
+  - Added deterministic cross-skill end-to-end regression coverage in `tests/test_cross_skill_safety.py` (CI-enforced via `unittest discover`) plus post-confirmation redlines in `tests/test_skills_lint.py` and `tests/behavioral_smoke.md`.
+- **Multi-host persistent AI config protection (`repo_clean.py` `v3.2.2`)**:
+  - Protected project-local `.cursor/{skills,agents,commands}/`, `.claude/{agents,commands,rules}/`, `.codex/{skills,agents}/`, `.opencode/{skills,agents}/`, `.agent/`, `_agents/`, and `_agent/` directories in both `scan` and `clean` defense-in-depth checks (with regression tests in `tests/test_repo_clean.py`).
+
+---
+
 ## [1.2.0] - 2026-12-19
 
 Lazy-loaded reviewer charter SSOT (`skills/agent-review/references/reviewer-charter.md`), OS read-only sandbox fallback protocol (Codex / Cursor / read-only containers), 5th host-native read-only adapter for Cursor, verbatim zero-disk `plan-review` ↔ `agent-review` acceptance contract handoff across `/compact`, and clarified `npx skills` vs. native subagent distribution docs.

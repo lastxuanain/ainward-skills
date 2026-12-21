@@ -47,4 +47,13 @@ No files were modified. Which direction fits your real intent?
 
 ## Installation
 
-Install globally via `npx skills add lastxuanain/ainward-skills --skill project-evolution -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (see the [root README](../../README.md)).
+```bash
+# Option 1 (Recommended): clone + symlink via scripts/link.sh
+git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+~/ainward-skills/scripts/link.sh --skills project-evolution
+
+# Option 3 (Zero-clone skills only): install globally via npx skills
+npx skills add lastxuanain/ainward-skills --skill project-evolution -g
+```
+
+For **Option 2 (Native Plugin)** across Claude Code, Antigravity, and Codex, see the [root README](../../README.md#quick-start--installation).

@@ -9,7 +9,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.1.1"
+  version: "3.2.0"
 ---
 
 # Code Sync (语义化代码同步与跨分支移植)
@@ -30,9 +30,9 @@ and verification.
   branch operations where no semantic inspection was requested.
 - **Script-backed Git lifecycle**: locate `scripts/code_sync.py` next to this
   `SKILL.md` (`<skill-dir>/scripts/code_sync.py`) and run `sense` / `prepare` /
-  `finish` with `python3`. If `python3` is missing or the script fails to
-  start, report the error clearly and stop—do not improvise multi-worktree Git
-  mutations by hand.
+  `snapshot` / `finish` with `python3`. If `python3` is missing or the script
+  fails to start, report the error clearly and stop—do not improvise
+  multi-worktree Git mutations by hand.
 
 ## Host adaptation
 
@@ -151,19 +151,34 @@ and verification.
        non-trivial semantic rewrites occurred or temp-worktree checks were
        skipped.
    - Closing gate: stop with no question card when both `created_temp_worktree`
-     and `reused_temp_worktree` are `false`. When either is `true`, open one
-     `ask_question` card:
+     and `reused_temp_worktree` are `false`. When either is `true`, first seal
+     the exact temp-worktree state into an OS-temp `0600` snapshot (verifying
+     branch, `base_sha`, allowlisted file/index SHA-256 digests, and surfacing
+     any `unique_ignored_files`):
+     ```bash
+     python3 "<skill-dir>/scripts/code_sync.py" snapshot --repo "<cwd>" --worktree "<landing_path>" --target "<target>" --base-sha "<base_sha>" --files "<csv-synced-files>"
+     ```
+     If `unique_ignored_files` or `unverifiable_ignored` is reported, note the
+     paths in the summary (`finish` refuses before commit while they exist).
+     Then open one `ask_question` card:
      - `(Recommended) Commit synced files on <target> and remove temporary worktree`
      - *(Include when non-trivial semantic rewrites occurred or temp-worktree
        checks were skipped)* `Run /agent-review on <landing_path> before committing`
      - `Keep uncommitted changes and temporary worktree for manual inspection`
      *(If `Run /agent-review` is chosen, dispatch `/agent-review` against
      `Target Workspace: <landing_path>` with only objective synced scope and
-     target goal—stripping porting rationale—apply any user-approved fixes
-     inside `<landing_path>` updating the synced file list if companion files
-     were touched, then re-present the commit/keep gate. Once commit is
-     confirmed, run the allowlist-verified commit & cleanup script and report
-     `commit_sha`:)*
+     target goal—stripping porting rationale. If review passes with no edits,
+     re-present the commit/keep gate and reuse the **same pre-review**
+     `<snapshot_path>` without re-running `snapshot`. If user-approved fixes
+     are applied inside `<landing_path>`, update the synced file list if
+     companion files were touched and take a fresh `snapshot` before any
+     re-review or final commit gate. Once commit is confirmed, run the
+     snapshot-verified commit & cleanup script and report `commit_sha`—if
+     `finish` refuses due to drift (`branch_drifted`, `head_drifted`,
+     `content_drifted`, `marker_drifted`) or `unique_ignored_files` /
+     `unverifiable_ignored_files`, stop immediately and report the exact paths
+     and cause without auto-re-running `snapshot`, deleting files, or falling
+     back to raw `git commit`:)*
      ```bash
-     python3 "<skill-dir>/scripts/code_sync.py" finish --repo "<cwd>" --worktree "<landing_path>" --files "<csv-synced-files>" --message "<commit-msg>"
+     python3 "<skill-dir>/scripts/code_sync.py" finish --snapshot "<snapshot_path>" --message "<commit-msg>"
      ```

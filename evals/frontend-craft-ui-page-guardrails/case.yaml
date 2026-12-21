@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: frontend-craft-ui-page-guardrails
+description: Verify frontend-craft auto-triggers on building a multi-element B2B UI page, reuses existing repo tokens/primitives/status maps, implements 5-state async UX without catch-return-empty, guards CJK IME Enter submission, and avoids AI-slop aesthetics.
+tags: [frontend-craft, ui-guardrails, async-states, cjk-ime]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Write, Edit, Skill]

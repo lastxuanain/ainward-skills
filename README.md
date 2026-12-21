@@ -25,7 +25,7 @@ flowchart LR
 | **[plan-review](skills/plan-review/README.md)** | Reads the real codebase first, restates the root problem and goal in 2–3 plain sentences (exposing XY mismatches with code links), asks only true blocking forks, and delivers a self-contained complete execution plan (file/contract inventory, ordered steps `1..N`, runnable verification). | `/plan-review`, `"plan review"`, `"align requirements"`, `"in-your-own-words"`, `"方案评审"`, `"需求纠偏"` | [Docs →](skills/plan-review/README.md) |
 | **[work-report](skills/work-report/README.md)** | Delivers a single-screen functional walkthrough of completed changes with clickable file-line links, candid `⚠️` shortcuts/assumptions, and real verification status. | `/work-report`, `"work report"`, `"walk me through the changes"`, `"brief me on the changes"`, `"向我汇报"` | [Docs →](skills/work-report/README.md) |
 | **[agent-review](skills/agent-review/README.md)** | Dispatches an unbiased read-only subagent across upstream callers, downstream side effects, and shared peers (`"fix A, break B"`), quoting only user-confirmed acceptance contracts verbatim (`Goal`, fork decisions, `Non-Goals`, verification commands) without author rationale, finishing in 3 lines on `Pass` or offering a 1-click `P0/P1` fix loop—backed by host-native read-only subagent adapters for Antigravity, Claude Code, Codex (`read-only` OS sandbox), OpenCode, and Cursor (`readonly: true`). | `/agent-review`, `"agent review"`, `"independent review"`, `"review my changes"`, `"审查一下"`, `"独立审查"` | [Docs →](skills/agent-review/README.md) |
-| **[code-sync](skills/code-sync/README.md)** | Script-backed semantic branch porting—offloading `--no-optional-locks` sensing, safe fast-forward/isolated `worktree` preparation (with private-gitdir markers for `repo-clean`), and allowlist-verified commits to Python 3 while adapting changes to target architecture by engineering intent. | `/code-sync`, `"code sync"`, `"sync to branch"`, `"port changes to"`, `"semantic merge"`, `"代码同步"` | [Docs →](skills/code-sync/README.md) |
+| **[code-sync](skills/code-sync/README.md)** | Script-backed semantic branch porting—offloading `--no-optional-locks` sensing, safe fast-forward/isolated `worktree` preparation (with private-gitdir markers for `repo-clean`), and snapshot-sealed drift/ignored-file-verified commits to Python 3 while adapting changes to target architecture by engineering intent. | `/code-sync`, `"code sync"`, `"sync to branch"`, `"port changes to"`, `"semantic merge"`, `"代码同步"` | [Docs →](skills/code-sync/README.md) |
 | **[repo-clean](skills/repo-clean/README.md)** | Script-backed offline cleanup across repo and linked `worktree` checkouts—running deterministic SHA-256 `.env` checks, verified `code-sync` temp-worktree cleanup, idle-time math, and TOCTOU-verified deletions via Python 3 while pre-bundling bounded previews for 1-line `🟡` AI calls, backed by OS Trash / out-of-repo backup and Commit SHA recovery. | `/repo-clean`, `"repo clean"`, `"clean workspace"`, `"cleanup leftovers"`, `"清理仓库"`, `"清理工作区"` | [Docs →](skills/repo-clean/README.md) |
 
 ## Optional Domain Craft Spec (Auto-Triggered on UI Build/Refactor)
@@ -106,7 +106,12 @@ Scan complete: 4 items (~148 MB reclaimable) | 🟢 Safe: 2 | 🟡 Needs call: 2
 
 ## Quick Start & Installation
 
-### Option 1: Git Clone + `scripts/link.sh` (Recommended — full subagent support & instant `git pull`)
+**Host-by-host best path (for full read-only `agent-review` subagent support):**
+- **Claude Code**: Option 1 (`scripts/link.sh`) **or** Option 2 (Native Plugin)
+- **Antigravity**: Option 2 (Native Plugin — direct clone or single-clone `~/.gemini/config/plugins.json`)
+- **Codex / OpenCode / Cursor**: Option 1 (`scripts/link.sh`) — installs both skills and each host's read-only reviewer adapter
+
+### Option 1: Git Clone + `scripts/link.sh` (Recommended for Claude Code, Codex, OpenCode & Cursor — instant `git pull`)
 
 ```bash
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
@@ -138,8 +143,11 @@ Installs the versioned 7-in-1 skill suite natively via each host's plugin system
 /plugin marketplace add lastxuanain/ainward-skills
 /plugin install ainward-skills@ainward-skills
 
-# Antigravity: clone the repo root (real directory containing plugin.json; symlinks under plugins/ are not discovered)
+# Antigravity: register the repo root containing plugin.json (symlinks under plugins/ are not discovered)
+#   (a) Direct clone into Antigravity's plugins folder:
 git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plugins/ainward-skills
+#   (b) Or reuse an existing clone (e.g. ~/projects/ainward-skills) via ~/.gemini/config/plugins.json:
+#       { "entries": [{ "path": "~/projects", "include_only": ["ainward-skills"] }] }
 
 # Codex: register marketplace & install plugin (skills bundle)
 codex plugin marketplace add lastxuanain/ainward-skills
@@ -176,8 +184,8 @@ npx skills update   # Pull updates later
 
 Quality is guarded by three complementary layers:
 
-- **In-Repo Deterministic Gate (`tests/` + CI)**: Zero-dependency Python tests (`python3 -m unittest discover -s tests -v`), `bash -n scripts/link.sh`, and `python3 scripts/sync_agents.py --check` run in GitHub Actions across `ubuntu-latest` (Python `3.9`, `3.12`, `3.13`) and `macos-latest` (`3.12`), covering `code_sync.py` & `repo_clean.py` Git/marker/TOCTOU safety, `scripts/link.sh` skill/subagent sync, Agent Skills spec compliance, prompt description budget, bilingual doc parity, icon constraints, multi-host plugin manifest parity (Claude Code, Antigravity, Codex), public `evals/` schema integrity, and 5-host `agent-review` charter parity—paired with host strict checks (`claude plugin validate . --strict --profile directory`, `agy plugin validate . --strict`).
-- **In-Repo Public Golden Evals (`evals/` + `tests/behavioral_smoke.md`)**: Six self-contained, fixture-scaffolded behavioral redline cases under [`evals/`](evals/README.md) runnable locally via `claude plugin eval . --scaffold --allow-tools Bash --no-publish` (automatic `--ablation with-without` baseline arm), testing `plan-review` XY audit & read-only stop, `agent-review` anti-bypass `Skill → Agent` routing & lateral P0 regression catching, `work-report` honest `Not verified` reporting, `code-sync` zero-edit guard against unrelated dirty files, `repo-clean` script-only scan & multi-host config protection, and `project-evolution` evidence-grounded premise challenge—complemented by the manual [tests/behavioral_smoke.md](tests/behavioral_smoke.md) spot-check matrix.
+- **In-Repo Deterministic Gate (`tests/` + CI)**: Zero-dependency Python tests (`python3 -m unittest discover -s tests -v`), `bash -n scripts/link.sh`, and `python3 scripts/sync_agents.py --check` run in GitHub Actions across `ubuntu-latest` (Python `3.9`, `3.12`, `3.13`) and `macos-latest` (`3.12`), covering `code_sync.py` & `repo_clean.py` Git/marker/TOCTOU/cross-skill safety (post-review drift, unique ignored-file guards, and durable pre-remove backup transactions), `scripts/link.sh` skill/subagent sync, Agent Skills spec compliance, prompt description budget, bilingual doc parity, icon constraints, multi-host plugin manifest parity (Claude Code, Antigravity, Codex), public `evals/` schema integrity, and 5-host `agent-review` charter parity—paired with host strict checks (`claude plugin validate . --strict --profile directory`, `agy plugin validate . --strict`).
+- **In-Repo Public Golden Evals (`evals/` + `tests/behavioral_smoke.md`)**: Eight self-contained, fixture-scaffolded behavioral redline cases under [`evals/`](evals/README.md) covering all 7 skills and runnable locally via `claude plugin eval . --scaffold --allow-tools Bash Write Edit --no-publish` (automatic `--ablation with-without` baseline arm; read-only redline cases deliberately grant `Write`/`Edit` inside the isolated sandbox so stops are genuinely falsifiable, while `both`-arm rubrics stay plugin-agnostic)—testing `plan-review` XY audit & read-only stop, `agent-review` anti-bypass `Skill → Agent` routing & lateral P0 regression catching, `work-report` honest `Not verified` reporting, `code-sync` zero-edit guard against unrelated dirty files, `repo-clean` script-only scan & multi-host config protection, `project-evolution` evidence-grounded premise challenge, and `frontend-craft` auto-triggered UI craft + 1-line localized-tweak restraint—complemented by the manual [tests/behavioral_smoke.md](tests/behavioral_smoke.md) spot-check matrix.
 - **External Live-Host Eval Harness (`ainward-skillops`, maintained privately outside this repo)**: Isolated baseline vs. with-skill A/B experiments run across OpenCode, DeepSeek Harness, Claude Code, and Codex to track ITT / per-protocol uplift, natural activation rates, token/latency cost, standalone vs. native subagent delivery, and multi-branch/worktree `git-workflows` compliance before shipping prompt or script changes.
 
 ---

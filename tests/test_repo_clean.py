@@ -873,6 +873,8 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertEqual((wt_nested / "app.py").read_text(encoding="utf-8"), "print('nested-dirty')\n")
         self.assertEqual(git(self.repo, "stash", "list").stdout.strip(), "")
         self.assertEqual(cres_nested["recovery"]["trashed_files"], [])
+        # Rollback must also discard newly written durable backup copies in fallback_dir
+        self.assertFalse(any(self.fallback_dir.rglob(".env")) if self.fallback_dir.exists() else False)
 
     def test_snapshot_permissions_0600_stale_pruning_and_parent_symlink_escape(self) -> None:
         import stat as stat_mod
@@ -1074,6 +1076,132 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertEqual(it_rep["zone"], "yellow")
         self.assertFalse(it_rep["details"]["code_sync_carrier"])
         self.assertIn("unmerged_branch", it_rep["reasons"])
+
+    def test_worktree_backup_unavailable_preserves_original_and_auto_trash_failure_keeps_fallback(self) -> None:
+        # Prepare a yellow worktree containing a unique .env.local + dirty edit
+        wt_env = self.tmp_root / "wt-unique-env"
+        git(self.repo, "worktree", "add", "-b", "feat/unique-env", str(wt_env), "main")
+        (wt_env / ".env.local").write_text("SECRET_TOKEN=must-not-lose\n", encoding="utf-8")
+        (wt_env / "app.py").write_text("print('dirty-work')\n", encoding="utf-8")
+        backdate_path(wt_env / ".env.local", 3600)
+        backdate_path(wt_env / "app.py", 3600)
+        backdate_branch_reflog(self.repo, "feat/unique-env", 3600)
+        backdate_worktree_admin(wt_env, 3600)
+
+        res = self.scan(name="snap-backup-fail.json")
+        it_wt = self.find_item(res, "worktree", "wt-unique-env")
+        self.assertEqual(it_wt["zone"], "yellow")
+        self.assertIn(".env.local", it_wt["details"]["unique_ignored_paths"])
+
+        # 1. Unavailable fallback_dir (regular file blocking backup dir) -> MUST abort BEFORE removing worktree!
+        blocking_file = self.tmp_root / "not-a-directory"
+        blocking_file.write_text("blocker\n", encoding="utf-8")
+        proc_fail = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "clean",
+                "--snapshot",
+                res["snapshot_path"],
+                "--ids",
+                str(it_wt["id"]),
+                "--trash-mode",
+                "fallback",
+                "--fallback-dir",
+                str(blocking_file),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(proc_fail.returncode, 2, msg=proc_fail.stderr)
+        fail_res = json.loads(proc_fail.stdout)
+        self.assertEqual(fail_res["summary"]["cleaned"], 0)
+        self.assertEqual(fail_res["summary"]["failed"], 1)
+        self.assertEqual(fail_res["recovery"]["trashed_files"], [])
+        self.assertEqual(git(self.repo, "stash", "list").stdout.strip(), "")
+        # Original worktree + .env.local + dirty edit MUST remain intact on disk!
+        self.assertTrue(wt_env.is_dir())
+        self.assertEqual((wt_env / ".env.local").read_text(encoding="utf-8"), "SECRET_TOKEN=must-not-lose\n")
+        self.assertEqual((wt_env / "app.py").read_text(encoding="utf-8"), "print('dirty-work')\n")
+        self.assertTrue(any(r["id"] == it_wt["id"] for r in fail_res["retained_yellow"]))
+
+        # 2. fallback_dir overlapping target worktree itself -> MUST refuse BEFORE removing worktree!
+        inside_wt_backup = wt_env / "my-backup"
+        proc_overlap = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "clean",
+                "--snapshot",
+                res["snapshot_path"],
+                "--ids",
+                str(it_wt["id"]),
+                "--trash-mode",
+                "fallback",
+                "--fallback-dir",
+                str(inside_wt_backup),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        self.assertEqual(proc_overlap.returncode, 2, msg=proc_overlap.stderr)
+        overlap_res = json.loads(proc_overlap.stdout)
+        self.assertEqual(overlap_res["summary"]["failed"], 1)
+        self.assertTrue(wt_env.is_dir())
+        self.assertEqual((wt_env / ".env.local").read_text(encoding="utf-8"), "SECRET_TOKEN=must-not-lose\n")
+
+        # 3. auto mode where OS Trash command fails -> worktree removed, durable fallback copy preserved & reported!
+        fake_bin = self.tmp_root / "fake-bin"
+        fake_bin.mkdir()
+        for tool_name in ("trash", "gio", "trash-put"):
+            script = fake_bin / tool_name
+            script.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+            script.chmod(0o755)
+        auto_fallback = self.tmp_root / "auto-durable-fallback"
+        env_auto = os.environ.copy()
+        env_auto["PATH"] = f"{fake_bin}{os.pathsep}{env_auto.get('PATH', '')}"
+
+        proc_auto = subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_PATH),
+                "clean",
+                "--snapshot",
+                res["snapshot_path"],
+                "--ids",
+                str(it_wt["id"]),
+                "--trash-mode",
+                "auto",
+                "--fallback-dir",
+                str(auto_fallback),
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            env=env_auto,
+        )
+        self.assertEqual(proc_auto.returncode, 0, msg=f"STDOUT:{proc_auto.stdout}\nSTDERR:{proc_auto.stderr}")
+        auto_res = json.loads(proc_auto.stdout)
+        self.assertEqual(auto_res["summary"]["cleaned"], 1)
+        self.assertEqual(auto_res["summary"]["failed"], 0)
+        self.assertFalse(wt_env.exists())
+        # Removed worktree must NOT be listed in retained_yellow
+        self.assertFalse(any(r["id"] == it_wt["id"] for r in auto_res["retained_yellow"]))
+        # Unique .env.local must be durably preserved in auto_fallback and accurately listed in recovery!
+        self.assertEqual(len(auto_res["recovery"]["trashed_files"]), 1)
+        rec = auto_res["recovery"]["trashed_files"][0]
+        self.assertEqual(rec["method"], "fallback_dir")
+        dest_p = pathlib.Path(rec["destination"])
+        self.assertTrue(dest_p.is_file())
+        self.assertEqual(dest_p.read_text(encoding="utf-8"), "SECRET_TOKEN=must-not-lose\n")
+
+        # 4. Re-running clean on an already_gone yellow item must not list it in retained_yellow
+        cres_gone = self.clean(res["snapshot_path"], [it_wt["id"]])
+        self.assertEqual(cres_gone["summary"]["skipped"], 1)
+        self.assertEqual(cres_gone["skipped"][0]["reason"], "already_gone")
+        self.assertFalse(any(r["id"] == it_wt["id"] for r in cres_gone["retained_yellow"]))
 
 
 if __name__ == "__main__":

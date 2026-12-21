@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Script-backed semantic cross-branch porting (`v3.1.1`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), and allowlist-verified temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
+> Script-backed semantic cross-branch porting (`v3.2.0`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), pre-confirmation/pre-review `0600` state snapshots, and drift-verified, ignored-file-safe temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
 
 ## Quick Trigger
 
@@ -22,10 +22,10 @@ flowchart LR
     C -- "True Conflict / Divergence" --> D["Single Decision Card"]
     C -- "Conflict-Free Fast-Path" --> E["4. code_sync.py prepare + Idiomatic Adaptation + Checks"]
     D --> E
-    E --> F["5. Proportional Summary (+ Optional code_sync.py finish)"]
+    E --> F["5. code_sync.py snapshot + Summary (+ Optional /agent-review & finish --snapshot)"]
 ```
 
-- **Deterministic Git shell + AI semantic porting**: [`scripts/code_sync.py`](scripts/code_sync.py) (zero third-party deps, requires `git` + `python3`) runs `sense` (`--no-optional-locks` so parallel worktree `.git/index` mtimes stay untouched), `prepare` (safe `merge --ff-only` / `git fetch .` fast-forward, dirty mounted worktree protection, stale sibling worktree collision guard with opt-in `--reuse-temp-worktree`, private-gitdir `ainward-code-sync.json` marker for `repo-clean` interop, zero unprompted `git stash`), and `finish` (strict `--files` allowlist commit + non-`--force` temp-worktree removal).
+- **Deterministic Git shell + AI semantic porting**: [`scripts/code_sync.py`](scripts/code_sync.py) (zero third-party deps, requires `git` + `python3`) runs `sense` (`--no-optional-locks` so parallel worktree `.git/index` mtimes stay untouched), `prepare` (safe `merge --ff-only` / `git fetch .` fast-forward, dirty mounted worktree protection, stale sibling worktree collision guard with opt-in `--reuse-temp-worktree`, private-gitdir `ainward-code-sync.json` marker for `repo-clean` interop, zero unprompted `git stash`), `snapshot` (writes a `0600` OS-temp seal capturing target branch, `base_sha`, marker hash, strict `--files` content + staged-index SHA-256 digests, and unique ignored files before confirmation or `/agent-review`), and `finish --snapshot` (re-verifies branch, HEAD, marker, exact file/index digests, and absence of unique/unverifiable non-cache ignored files BEFORE committing, then removes the temp worktree cleanly without `--force`).
 - **Strict bidirectional isolation**: Session-scoped syncs extract **only** edits/commits authored in the current conversation (stopping cleanly if zero edits exist instead of scanning `target..source`); target inspection reads only the latest snapshot and direct callers/peers without browsing unrelated parallel commit logs or touching unrelated dirty files.
 - **Proportional, clickable delivery**: Scales output length to change size with compact clickable basename links and honest check outcomes—offering an in-card [`/agent-review`](../agent-review/README.md) step against the isolated temp worktree before committing whenever non-trivial semantic rewrites occurred or temp-worktree checks were skipped.
 
@@ -52,10 +52,12 @@ Synced `feat/order-timeout` → `main` (isolated temp worktree `../orders-sync-m
 ## Installation
 
 ```bash
-# Option 1: Install globally via npx skills
-npx skills add lastxuanain/ainward-skills --skill code-sync -g
-
-# Option 2: Clone + symlink via scripts/link.sh (see root README for all flags)
+# Option 1 (Recommended): clone + symlink via scripts/link.sh
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --skills code-sync
+
+# Option 3 (Zero-clone skills only): install globally via npx skills
+npx skills add lastxuanain/ainward-skills --skill code-sync -g
 ```
+
+For **Option 2 (Native Plugin)** across Claude Code, Antigravity, and Codex, see the [root README](../../README.md#quick-start--installation).

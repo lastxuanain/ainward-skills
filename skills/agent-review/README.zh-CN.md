@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 基于**独立只读子 Agent** 的全链路代码与三维调用图回归审查工作流（`v2.5.0`）：剥离写代码会话的确认偏见，沿上游调用方、下游副作用与横向公共复用排查「修 A 坏 B」与疑似漏改文件；无问题 **最多 3 行极简收工**，发现 `P0/P1` 阻断项带可点击 `[file.ts](file:///...#L...)` 证据直指要害并提供一键修复闭环。内置由 [`references/reviewer-charter.md`](references/reviewer-charter.md) 单源同步的五宿主只读子 Agent 适配器：Antigravity（[`../../agents/agent-review.md`](../../agents/agent-review.md)）、Claude Code（[`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)）、Codex（[`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml)，OS 级 `read-only` 沙箱）、OpenCode（[`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)）与 Cursor（[`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md)，`readonly: true`）。
+> 基于**独立只读子 Agent** 的全链路代码与三维调用图回归审查工作流（`v2.5.1`）：剥离写代码会话的确认偏见，沿上游调用方、下游副作用与横向公共复用排查「修 A 坏 B」与疑似漏改文件；无问题 **最多 3 行极简收工**，发现 `P0/P1` 阻断项带可点击 `[file.ts](file:///...#L...)` 证据直指要害并提供一键修复闭环。内置由 [`references/reviewer-charter.md`](references/reviewer-charter.md) 单源同步的五宿主只读子 Agent 适配器：Antigravity（[`../../agents/agent-review.md`](../../agents/agent-review.md)）、Claude Code（[`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)）、Codex（[`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml)，OS 级 `read-only` 沙箱）、OpenCode（[`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)）与 Cursor（[`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md)，`readonly: true`）。
 
 ## 解决什么问题
 
@@ -64,8 +64,13 @@ flowchart LR
 
 ## 安装
 
-使用 `npx skills add lastxuanain/ainward-skills --skill agent-review -g` 全局安装*（仅装技能与 `references/reviewer-charter.md`，不含宿主子 Agent 文件，走按需懒加载回退路径）*，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)（同步软链 Claude Code / Codex / OpenCode / Cursor 原生只读子 Agent；Antigravity 原生插件模式直接加载仓库根 `agents/agent-review.md`）：
-
 ```bash
-./scripts/link.sh
+# 方式一（Claude Code / Codex / OpenCode / Cursor 推荐）：克隆并同步软链接技能及原生只读子 Agent
+git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+~/ainward-skills/scripts/link.sh --skills agent-review
+
+# 方式三（仅装技能 — 无宿主子 Agent 文件，按需懒加载 references/reviewer-charter.md 走回退路径）：
+npx skills add lastxuanain/ainward-skills --skill agent-review -g
 ```
+
+**方式二（原生插件安装）**——含 Antigravity 根 `agents/agent-review.md`（直接克隆或 `~/.gemini/config/plugins.json`）与 Claude Code 的 `ainward-skills:agent-review`——详见[主仓库文档](../../README.zh-CN.md#快速安装)。

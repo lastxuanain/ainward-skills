@@ -8,4 +8,4 @@ execution:
   runs: 3
   max_turns: 6
   timeout_seconds: 150
-  allowed_tools: [Read, Glob, Grep, Bash, Skill]
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]

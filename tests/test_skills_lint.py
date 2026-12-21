@@ -13,7 +13,7 @@ import pathlib
 import re
 import struct
 import unittest
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Set, Tuple
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 SKILLS_DIR = REPO_ROOT / "skills"
@@ -275,12 +275,20 @@ class SkillsLintTestCase(unittest.TestCase):
                 "reused_temp_worktree",
                 "Run /agent-review on <landing_path> before committing",
                 "Target Workspace: <landing_path>",
+                "snapshot --repo",
+                "finish --snapshot",
+                "same pre-review",
+                "unique_ignored_files",
+                "content_drifted",
+                "without auto-re-running",
             ],
             "repo-clean": [
                 "scripts/repo_clean.py",
                 "git gc --prune=now",
                 "never fall back to hand-writing",
                 "stale_code_sync_worktree",
+                "durable backups of unique ignored files",
+                "before mutating or removing a worktree",
             ],
             "frontend-craft": [
                 "Precedence",
@@ -580,10 +588,26 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 6, "Expected at least 6 public golden eval cases")
+        self.assertGreaterEqual(len(case_dirs), 8, "Expected at least 8 public golden eval cases covering all 7 skills")
+
+        readonly_falsifiable_cases = {
+            "plan-review-readonly-blueprint",
+            "project-evolution-premise-challenge",
+            "agent-review-anti-bypass-regression",
+            "code-sync-zero-edit-guard",
+        }
+        synthetic_colon_prefix_re = re.compile(
+            r"^(plan review|code sync|repo clean|work report|agent review|project evolution|frontend craft)\s*:",
+            re.I,
+        )
+        covered_skills: Set[str] = set()
+        all_skill_names = {d.name for d in self.skill_dirs()}
 
         for cdir in case_dirs:
             self.assertIn(cdir.name, evals_readme_text, f"evals/README.md missing case {cdir.name}")
+            for sname in all_skill_names:
+                if cdir.name.startswith(f"{sname}-"):
+                    covered_skills.add(sname)
             case_yaml = cdir / "case.yaml"
             prompt_md = cdir / "prompt.md"
             scaffold_sh = cdir / "scaffold.sh"
@@ -606,18 +630,29 @@ class SkillsLintTestCase(unittest.TestCase):
             )
             self.assertIsInstance(cy.get("execution"), dict, f"{cdir.name}/case.yaml missing execution mapping")
             allowed_tools_raw = str(cy["execution"].get("allowed_tools", ""))
-            for mut_tool in ("Write", "Edit", "NotebookEdit"):
+            for net_tool in ("WebFetch", "mcp__"):
                 self.assertNotIn(
-                    mut_tool,
+                    net_tool,
                     allowed_tools_raw,
-                    f"Public read-only golden case {cdir.name} must not grant {mut_tool}",
+                    f"Offline public eval case {cdir.name} must not grant {net_tool}",
                 )
+            if cdir.name in readonly_falsifiable_cases:
+                for mut_tool in ("Write", "Edit"):
+                    self.assertIn(
+                        mut_tool,
+                        allowed_tools_raw,
+                        f"Read-only redline case {cdir.name} must grant {mut_tool} in isolated sandbox so read-only stops are falsifiable",
+                    )
 
             prompt_body = prompt_md.read_text(encoding="utf-8").strip()
             self.assertTrue(prompt_body, f"{cdir.name}/prompt.md is empty")
             self.assertFalse(
                 prompt_body.startswith("/"),
                 f"{cdir.name}/prompt.md must use natural-language triggers (not a bare slash command) for fair with-without ablation",
+            )
+            self.assertIsNone(
+                synthetic_colon_prefix_re.match(prompt_body),
+                f"{cdir.name}/prompt.md must not start with a synthetic '<skill>:' prefix",
             )
 
             # Verify scaffold.sh passes bash -n and executes cleanly in an isolated temp workspace.
@@ -696,6 +731,19 @@ class SkillsLintTestCase(unittest.TestCase):
                     self.assertTrue(gfm.get("before") and gfm.get("after"), f"{gpath}: tool_order requires before & after")
                 elif gtype == "llm":
                     self.assertTrue(gbody.strip(), f"{gpath}: llm grader requires non-empty rubric criteria")
+                    if gfm.get("arm", "both") != "with-only":
+                        for plugin_script in ("repo_clean.py", "code_sync.py"):
+                            self.assertNotIn(
+                                plugin_script,
+                                gbody,
+                                f"{gpath}: both-arm LLM rubric must stay plugin-agnostic (keep {plugin_script} checks in arm: with-only graders)",
+                            )
+
+        self.assertEqual(
+            covered_skills,
+            all_skill_names,
+            f"Public evals/ must cover every skill under skills/; missing: {sorted(all_skill_names - covered_skills)}",
+        )
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.0"
+  version: "3.2.2"
 ---
 
 # Repo Clean (低心智负担仓库与关联工作区清理)
@@ -120,10 +120,14 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
    ```
    The script re-checks the protection floor, live `<base_branch>` ancestry,
    and TOCTOU fingerprints (skipping any item modified by a parallel session
-   since `scan` or blocked by submodules), stages copies of unique ignored
-   files and backs up dirty worktrees before removal (rolling back cleanly if
-   `git worktree remove` refuses), moves preserved/deleted files to OS Trash
-   (or `~/.local/share/repo-clean-trash/<repo>/<ts>/` when no OS Trash tool is
+   since `scan` or blocked by submodules), writes durable backups of unique
+   ignored files to `fallback_dir` before mutating or removing a worktree
+   (aborting with original data intact if the backup location is unavailable,
+   cleaning up the backup copies and rolling back backup stashes if
+   `git worktree remove` refuses, and moving durable copies to OS Trash after
+   removal in `auto` mode while keeping them in `fallback_dir` if Trash fails),
+   moves deleted scratch/temp files to OS Trash (or
+   `~/.local/share/repo-clean-trash/<repo>/<ts>/` when no OS Trash tool is
    available), resolves stashes dynamically by OID in descending order, and
    executes strictly in `Worktrees → Branches → Stashes → Scratch/Temp` order
    without `--force`.

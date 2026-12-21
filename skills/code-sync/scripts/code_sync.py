@@ -5,32 +5,84 @@ Zero third-party dependencies (Python 3.9+ standard library only).
 Supports macOS and Linux.
 
 Subcommands:
-  sense    Offline read-only Git state inspection using --no-optional-locks.
-           Resolves target branch alignment vs cached remote, mounted worktree
-           dirty status, audit ref, and sibling temp-worktree collision checks.
-  prepare  Prepares the safe landing workspace for <target> without ever running
-           `git stash` or touching unrelated dirty files: fast-forwards clean
-           mounted worktrees or unmounted refs safely, or creates an isolated
-           sibling worktree `../<repo>-sync-<sanitized-target>`.
-  finish   After explicit user confirmation, stages strictly the declared synced
-           file allowlist in a managed `*-sync-*` temp worktree, commits on
-           <target>, removes the temp worktree without --force, and prunes.
+  sense     Offline read-only Git state inspection using --no-optional-locks.
+            Resolves target branch alignment vs cached remote, mounted worktree
+            dirty status, audit ref, and sibling temp-worktree collision checks.
+  prepare   Prepares the safe landing workspace for <target> without ever
+            running `git stash` or touching unrelated dirty files: fast-forwards
+            clean mounted worktrees or unmounted refs safely, or creates an
+            isolated sibling worktree `../<repo>-sync-<sanitized-target>`.
+  snapshot  Read-only state seal before user confirmation or `/agent-review`.
+            Verifies target branch, expected HEAD, strict allowlist, computes
+            content + staged-index SHA-256 digests, surfaces any unique ignored
+            files, and writes a 0600 snapshot JSON in OS temp storage.
+  finish    After explicit user confirmation, re-verifies branch, HEAD, marker,
+            strict allowlist, content + index fingerprint, and absence of unique
+            or unverifiable Git-ignored files against `--snapshot` BEFORE
+            staging/committing on `<target>`, then removes the temp worktree
+            without `--force` and prunes.
 """
 
 from __future__ import annotations
 
 import argparse
+import datetime
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 SCHEMA_VERSION = 1
 MARKER_FILENAME = "ainward-code-sync.json"
 MARKER_SCHEMA_VERSION = 1
+SNAPSHOT_SCHEMA_VERSION = 1
+STALE_SNAPSHOT_MAX_AGE_SECONDS = 86400
+MAX_IGNORED_DIR_WALK_FILES = 500
+
+# Kept in exact parity with skills/repo-clean/scripts/repo_clean.py (verified in tests).
+REGENERABLE_CACHE_DIRS = {
+    "node_modules",
+    ".venv",
+    "venv",
+    "dist",
+    "build",
+    "target",
+    ".next",
+    ".nuxt",
+    "__pycache__",
+    ".cache",
+    "coverage",
+    ".pytest_cache",
+    ".mypy_cache",
+    ".ruff_cache",
+    ".turbo",
+    ".parcel-cache",
+    ".svelte-kit",
+    ".vite",
+    ".tox",
+    ".nox",
+    ".eggs",
+    ".gradle",
+    "DerivedData",
+    "Pods",
+}
+
+REGENERABLE_NOISE_FILES = {
+    ".DS_Store",
+    "Thumbs.db",
+}
+
+REGENERABLE_NOISE_SUFFIXES = (
+    ".tsbuildinfo",
+    ".pyc",
+    ".pyo",
+)
 
 
 class CodeSyncError(RuntimeError):
@@ -99,33 +151,74 @@ def resolve_worktree_git_dir(wt_path: str) -> Optional[str]:
     return realpath_str(raw if os.path.isabs(raw) else os.path.join(wt_path, raw))
 
 
-def read_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[str, Any]]:
-    """Fail-closed reader for a code-sync temp-worktree marker inside its private gitdir."""
+def sha256_path(abs_path: str) -> str:
+    h = hashlib.sha256()
+    if os.path.islink(abs_path):
+        h.update(b"symlink:")
+        h.update(os.readlink(abs_path).encode("utf-8", "surrogateescape"))
+        return h.hexdigest()
+    with open(abs_path, "rb") as fh:
+        while True:
+            chunk = fh.read(65536)
+            if not chunk:
+                break
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def is_regenerable_cache_path(relpath: str) -> bool:
+    norm = normalize_relpath(relpath).rstrip("/")
+    if not norm:
+        return False
+    parts = norm.split("/")
+    for part in parts:
+        if part in REGENERABLE_CACHE_DIRS:
+            return True
+    base = parts[-1]
+    if base in REGENERABLE_NOISE_FILES:
+        return True
+    for suffix in REGENERABLE_NOISE_SUFFIXES:
+        if base.endswith(suffix):
+            return True
+    return False
+
+
+def read_sync_marker_with_meta(wt_path: str, git_common_dir: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
+    """Fail-closed reader returning ('absent' | 'valid' | 'invalid', data, sha256)."""
     git_dir = resolve_worktree_git_dir(wt_path)
     if not git_dir or git_dir == git_common_dir:
-        return None
+        return "absent", None, None
     worktrees_admin_root = os.path.join(git_common_dir, "worktrees")
     if not is_subpath(git_dir, worktrees_admin_root):
-        return None
+        return "absent", None, None
     marker_path = os.path.join(git_dir, MARKER_FILENAME)
+    if not os.path.lexists(marker_path):
+        return "absent", None, None
     if not os.path.isfile(marker_path) or os.path.islink(marker_path):
-        return None
+        return "invalid", None, None
     try:
         with open(marker_path, "r", encoding="utf-8") as fh:
             data = json.load(fh)
+        marker_sha = sha256_path(marker_path)
     except (OSError, ValueError):
-        return None
+        return "invalid", None, None
     if not isinstance(data, dict):
-        return None
+        return "invalid", None, None
     if data.get("schema_version") != MARKER_SCHEMA_VERSION or data.get("created_by") != "code-sync":
-        return None
+        return "invalid", None, None
     recorded_path = data.get("worktree_path")
     target_branch = data.get("target_branch")
     if not isinstance(recorded_path, str) or not isinstance(target_branch, str) or not target_branch.strip():
-        return None
+        return "invalid", None, None
     if realpath_str(recorded_path) != realpath_str(wt_path):
-        return None
-    return data
+        return "invalid", None, None
+    return "valid", data, marker_sha
+
+
+def read_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[str, Any]]:
+    """Fail-closed reader for a code-sync temp-worktree marker inside its private gitdir."""
+    state, data, _ = read_sync_marker_with_meta(wt_path, git_common_dir)
+    return data if state == "valid" else None
 
 
 def write_sync_marker(
@@ -133,6 +226,7 @@ def write_sync_marker(
     git_common_dir: str,
     target_branch: str,
     *,
+    base_sha: Optional[str] = None,
     existing_marker: Optional[Dict[str, Any]] = None,
 ) -> str:
     """Write or refresh a private gitdir marker (never inside the working tree) for repo-clean interop."""
@@ -152,6 +246,8 @@ def write_sync_marker(
         "worktree_path": realpath_str(wt_path),
         "created_at": now_ts,
     }
+    if base_sha:
+        payload["base_sha"] = base_sha
     if existing_marker is not None:
         orig_created = existing_marker.get("created_at")
         if isinstance(orig_created, int) and not isinstance(orig_created, bool):
@@ -170,9 +266,10 @@ def write_sync_marker(
     return marker_path
 
 
-def parse_status_porcelain_z(raw: bytes) -> List[Dict[str, str]]:
-    """Parse `git status --porcelain=v1 -z` into list of {code, path} entries."""
+def parse_status_porcelain_z_with_ignored(raw: bytes) -> Tuple[List[Dict[str, str]], List[str]]:
+    """Parse `git status --porcelain=v1 -z` into (non_ignored_entries, ignored_paths)."""
     entries: List[Dict[str, str]] = []
+    ignored: List[str] = []
     tokens = raw.split(b"\x00")
     i = 0
     while i < len(tokens):
@@ -188,11 +285,18 @@ def parse_status_porcelain_z(raw: bytes) -> List[Dict[str, str]]:
                 orig_path = normalize_relpath(tokens[i].decode("utf-8", "surrogateescape"))
                 i += 1
         if code == "!!":
+            ignored.append(path)
             continue
         item: Dict[str, str] = {"code": code, "path": path}
         if orig_path is not None:
             item["orig_path"] = orig_path
         entries.append(item)
+    return entries, ignored
+
+
+def parse_status_porcelain_z(raw: bytes) -> List[Dict[str, str]]:
+    """Parse `git status --porcelain=v1 -z` into list of {code, path} entries."""
+    entries, _ = parse_status_porcelain_z_with_ignored(raw)
     return entries
 
 
@@ -246,6 +350,217 @@ def get_dirty_files(wt_path: str) -> List[Dict[str, str]]:
         binary=True,
     )
     return parse_status_porcelain_z(proc.stdout)
+
+
+def get_dirty_and_ignored(wt_path: str) -> Tuple[List[Dict[str, str]], List[str]]:
+    proc = run_git(
+        wt_path,
+        ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
+        check=True,
+        binary=True,
+    )
+    return parse_status_porcelain_z_with_ignored(proc.stdout)
+
+
+def inspect_worktree_ignored_files(
+    wt_path: str,
+    ignored_relpaths: Sequence[str],
+    reference_worktrees: Sequence[str],
+) -> Dict[str, Any]:
+    """Expand non-cache ignored files in a temp worktree and hash-compare vs kept reference worktrees."""
+    identical: List[Dict[str, str]] = []
+    unique: List[Dict[str, str]] = []
+    unverifiable = False
+    unverifiable_reasons: List[str] = []
+    seen_files: Set[str] = set()
+
+    def evaluate_file(rel: str, abs_p: str) -> None:
+        nonlocal unverifiable
+        rel_norm = normalize_relpath(rel)
+        if rel_norm in seen_files or is_regenerable_cache_path(rel_norm):
+            return
+        seen_files.add(rel_norm)
+        try:
+            if not (os.path.islink(abs_p) or os.path.isfile(abs_p)):
+                unverifiable = True
+                unverifiable_reasons.append(f"non-regular ignored path: {rel_norm}")
+                return
+            digest = sha256_path(abs_p)
+        except OSError as exc:
+            unverifiable = True
+            unverifiable_reasons.append(f"unreadable ignored file {rel_norm}: {exc}")
+            return
+
+        matched_ref: Optional[str] = None
+        any_ref_exists = False
+        for ref_wt in reference_worktrees:
+            ref_abs = os.path.join(ref_wt, rel_norm)
+            if os.path.lexists(ref_abs):
+                any_ref_exists = True
+                try:
+                    if os.path.islink(abs_p) == os.path.islink(ref_abs) and sha256_path(ref_abs) == digest:
+                        matched_ref = ref_wt
+                        break
+                except OSError:
+                    continue
+
+        if matched_ref is not None:
+            identical.append({"path": rel_norm, "sha256": digest, "matched_ref": matched_ref})
+        else:
+            unique.append(
+                {
+                    "path": rel_norm,
+                    "sha256": digest,
+                    "reason": "differs_from_main" if any_ref_exists else "unique",
+                }
+            )
+
+    walked_count = 0
+    for raw_rel in ignored_relpaths:
+        rel = normalize_relpath(raw_rel).rstrip("/")
+        if not rel or is_regenerable_cache_path(rel):
+            continue
+        abs_p = os.path.join(wt_path, rel)
+        if not os.path.lexists(abs_p):
+            continue
+        if os.path.islink(abs_p) or os.path.isfile(abs_p):
+            evaluate_file(rel, abs_p)
+        elif os.path.isdir(abs_p):
+            stack = [(rel, abs_p)]
+            while stack:
+                cur_rel, cur_abs = stack.pop()
+                try:
+                    with os.scandir(cur_abs) as it:
+                        for entry in it:
+                            child_rel = f"{cur_rel}/{entry.name}"
+                            if is_regenerable_cache_path(child_rel):
+                                continue
+                            if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                                walked_count += 1
+                                if walked_count > MAX_IGNORED_DIR_WALK_FILES:
+                                    unverifiable = True
+                                    unverifiable_reasons.append(
+                                        f"non-cache ignored dir exceeds {MAX_IGNORED_DIR_WALK_FILES} files ({rel})"
+                                    )
+                                    break
+                                evaluate_file(child_rel, entry.path)
+                            elif entry.is_dir(follow_symlinks=False):
+                                stack.append((child_rel, entry.path))
+                            else:
+                                unverifiable = True
+                                unverifiable_reasons.append(f"special file in ignored dir: {child_rel}")
+                        if unverifiable and walked_count > MAX_IGNORED_DIR_WALK_FILES:
+                            break
+                except OSError as exc:
+                    unverifiable = True
+                    unverifiable_reasons.append(f"cannot scan ignored dir {cur_rel}: {exc}")
+
+    identical.sort(key=lambda x: x["path"])
+    unique.sort(key=lambda x: x["path"])
+    return {
+        "identical_ignored": identical,
+        "unique_ignored": unique,
+        "unverifiable_ignored": unverifiable,
+        "unverifiable_reasons": unverifiable_reasons,
+    }
+
+
+def compute_dirty_state(
+    wt_path: str,
+    non_ignored: Sequence[Dict[str, str]],
+) -> Tuple[str, Dict[str, str], str]:
+    """Compute exact content + file-mode + staged-index digest over dirty entries."""
+    overall = hashlib.sha256()
+    file_digests: Dict[str, str] = {}
+    sorted_entries = sorted(
+        non_ignored,
+        key=lambda e: (e["path"], e["code"], e.get("orig_path", "")),
+    )
+
+    for entry in sorted_entries:
+        rel = entry["path"]
+        code = entry["code"]
+        orig = entry.get("orig_path", "")
+        eh = hashlib.sha256()
+        eh.update(f"{code}\x00{rel}\x00{orig}\x00".encode("utf-8", "surrogateescape"))
+
+        abs_p = os.path.join(wt_path, rel)
+        if os.path.lexists(abs_p):
+            try:
+                st = os.lstat(abs_p)
+                if os.path.islink(abs_p):
+                    eh.update(b"symlink:")
+                    eh.update(sha256_path(abs_p).encode("ascii"))
+                elif os.path.isfile(abs_p):
+                    exec_bit = 1 if (st.st_mode & 0o111) else 0
+                    eh.update(f"file:{exec_bit}:{st.st_size}:".encode("ascii"))
+                    eh.update(sha256_path(abs_p).encode("ascii"))
+                elif os.path.isdir(abs_p):
+                    eh.update(b"dir:")
+                    sub_head = run_git(abs_p, ["rev-parse", "--verify", "--quiet", "HEAD"])
+                    if sub_head.returncode == 0 and sub_head.stdout.strip():
+                        eh.update(f"git:{sub_head.stdout.strip()}:".encode("ascii"))
+                    for root, dirs, files in os.walk(abs_p):
+                        dirs.sort()
+                        files.sort()
+                        rel_root = os.path.relpath(root, abs_p)
+                        for fname in files:
+                            fpath = os.path.join(root, fname)
+                            frel = fname if rel_root == "." else f"{rel_root}/{fname}"
+                            eh.update(f"{frel}:{sha256_path(fpath)}\x00".encode("utf-8", "surrogateescape"))
+                else:
+                    eh.update(f"special:{stat.S_IFMT(st.st_mode)}".encode("ascii"))
+            except OSError as exc:
+                raise CodeSyncError(f"Unable to hash file '{rel}' in temp worktree: {exc}", error_code="unreadable_file")
+        else:
+            eh.update(b"missing")
+
+        entry_digest = eh.hexdigest()
+        file_digests[rel] = entry_digest
+        overall.update(f"{rel}\x00{entry_digest}\n".encode("utf-8", "surrogateescape"))
+
+    cached = run_git(wt_path, ["diff", "--cached", "--raw", "-z"], check=True, binary=True)
+    cached_sha = hashlib.sha256(cached.stdout).hexdigest()
+    overall.update(b"__CACHED__\x00")
+    overall.update(cached.stdout)
+    return overall.hexdigest(), file_digests, cached_sha
+
+
+def get_reference_worktrees(ctx: Dict[str, Any], exclude_wt: str) -> List[str]:
+    refs: List[str] = []
+    for p in (ctx["primary_worktree"], ctx["active_worktree"]):
+        if p and p != exclude_wt and os.path.isdir(p) and p not in refs:
+            refs.append(p)
+    return refs
+
+
+def prune_stale_temp_snapshots(
+    repo_hash: str,
+    keep_path: str,
+    now: float,
+    max_age_seconds: int = STALE_SNAPSHOT_MAX_AGE_SECONDS,
+) -> None:
+    """Best-effort cleanup of stale OS-temp snapshots (>24h) for the same repo."""
+    tmp_dir = tempfile.gettempdir()
+    prefix = f"code-sync-{repo_hash}-"
+    keep_norm = os.path.normpath(keep_path)
+    try:
+        with os.scandir(tmp_dir) as it:
+            for entry in it:
+                if not entry.name.startswith(prefix) or not entry.name.endswith(".json"):
+                    continue
+                if os.path.normpath(entry.path) == keep_norm:
+                    continue
+                try:
+                    if not entry.is_file(follow_symlinks=False):
+                        continue
+                    age = now - entry.stat(follow_symlinks=False).st_mtime
+                    if age > max_age_seconds:
+                        os.unlink(entry.path)
+                except OSError:
+                    continue
+    except OSError:
+        pass
 
 
 def discover_repo(repo_arg: str) -> Dict[str, Any]:
@@ -486,11 +801,17 @@ def cmd_prepare(
             run_git(wt_path, ["merge", "--ff-only", f"refs/remotes/{remote}/{target}"], check=True)
             fast_forwarded = True
             cached_remote_used = True
+        live_sha = run_git(wt_path, ["rev-parse", "HEAD"], check=True).stdout.strip()
         if info["mounted_is_sync_worktree"] and info["mounted_sync_marker"]:
             existing_marker = read_sync_marker(wt_path, ctx["git_common_dir"])
             if existing_marker is not None:
-                write_sync_marker(wt_path, ctx["git_common_dir"], target, existing_marker=existing_marker)
-        live_sha = run_git(wt_path, ["rev-parse", "HEAD"], check=True).stdout.strip()
+                write_sync_marker(
+                    wt_path,
+                    ctx["git_common_dir"],
+                    target,
+                    base_sha=live_sha,
+                    existing_marker=existing_marker,
+                )
         return {
             "schema_version": SCHEMA_VERSION,
             "target_branch": target,
@@ -526,8 +847,8 @@ def cmd_prepare(
 
     run_git(repo, ["worktree", "add", planned_temp, target], check=True)
     landing_real = realpath_str(planned_temp)
-    write_sync_marker(landing_real, ctx["git_common_dir"], target)
     live_sha = run_git(landing_real, ["rev-parse", "HEAD"], check=True).stdout.strip()
+    write_sync_marker(landing_real, ctx["git_common_dir"], target, base_sha=live_sha)
     return {
         "schema_version": SCHEMA_VERSION,
         "target_branch": target,
@@ -544,10 +865,7 @@ def cmd_prepare(
     }
 
 
-def cmd_finish(repo_arg: str, worktree_arg: str, files_csv: str, message: str) -> Dict[str, Any]:
-    if not message.strip():
-        raise CodeSyncError("Commit message must not be empty", error_code="empty_message")
-    ctx = discover_repo(repo_arg)
+def validate_managed_temp_worktree(ctx: Dict[str, Any], worktree_arg: str) -> Tuple[str, Dict[str, Any]]:
     repo = ctx["active_worktree"]
     primary = ctx["primary_worktree"]
 
@@ -561,7 +879,7 @@ def cmd_finish(repo_arg: str, worktree_arg: str, files_csv: str, message: str) -
     expected_prefix = f"{os.path.basename(primary)}-sync-"
     if not os.path.basename(wt_real).startswith(expected_prefix):
         raise CodeSyncError(
-            f"Refusing to remove unmanaged worktree '{wt_real}' (expected basename prefix '{expected_prefix}')",
+            f"Refusing to operate on unmanaged worktree '{wt_real}' (expected basename prefix '{expected_prefix}')",
             error_code="unmanaged_worktree",
         )
 
@@ -573,16 +891,21 @@ def cmd_finish(repo_arg: str, worktree_arg: str, files_csv: str, message: str) -
     if matched_wt is None:
         raise CodeSyncError(f"Worktree '{wt_real}' is not registered in this repository", error_code="unregistered_worktree")
     if matched_wt["bare"] or matched_wt["locked"]:
-        raise CodeSyncError("Refusing to remove bare or locked worktree", error_code="protected_worktree")
+        raise CodeSyncError("Refusing to operate on bare or locked worktree", error_code="protected_worktree")
     if not matched_wt["branch"]:
         raise CodeSyncError("Temp worktree is detached; refusing to commit to detached HEAD", error_code="detached_head")
+    return wt_real, matched_wt
 
+
+def parse_allowlist_paths(wt_real: str, raw_paths: Sequence[str]) -> List[str]:
     requested_files: List[str] = []
-    for raw in files_csv.split(","):
+    for raw in raw_paths:
+        if not isinstance(raw, str):
+            raise CodeSyncError(f"Invalid relative file path: {raw!r}", error_code="invalid_path")
         tok = normalize_relpath(raw.strip())
         if not tok:
             continue
-        if tok == ".." or tok.startswith("../") or "/../" in tok:
+        if tok == ".." or tok.startswith("../") or "/../" in tok or tok.endswith("/.."):
             raise CodeSyncError(f"Invalid relative file path: {raw!r}", error_code="invalid_path")
         abs_f = os.path.normpath(os.path.join(wt_real, tok))
         if not is_subpath(abs_f, wt_real):
@@ -591,9 +914,10 @@ def cmd_finish(repo_arg: str, worktree_arg: str, files_csv: str, message: str) -
             requested_files.append(tok)
     if not requested_files:
         raise CodeSyncError("No files specified via --files", error_code="empty_files")
+    return requested_files
 
-    # Enforce strict scope allowlist: refuse if unexpected dirty/untracked files exist outside --files.
-    live_dirty = get_dirty_files(wt_real)
+
+def enforce_allowlist(live_dirty: Sequence[Dict[str, str]], requested_files: Sequence[str]) -> None:
     allowset = set(requested_files)
     unexpected: List[str] = []
     for entry in live_dirty:
@@ -609,6 +933,260 @@ def cmd_finish(repo_arg: str, worktree_arg: str, files_csv: str, message: str) -
             f"Unexpected dirty files in temp worktree outside --files allowlist: {', '.join(unexpected_unique)}",
             error_code="unexpected_dirty_files",
             details={"unexpected_files": unexpected_unique},
+        )
+
+
+def cmd_snapshot(
+    repo_arg: str,
+    worktree_arg: str,
+    target: str,
+    base_sha: str,
+    files_csv: str,
+    snapshot_out: Optional[str] = None,
+) -> Dict[str, Any]:
+    ctx = discover_repo(repo_arg)
+    validate_branch_name(ctx["active_worktree"], target)
+    expected_head = base_sha.strip()
+    if not expected_head:
+        raise CodeSyncError("--base-sha must not be empty", error_code="invalid_base_sha")
+
+    wt_real, matched_wt = validate_managed_temp_worktree(ctx, worktree_arg)
+    if matched_wt["branch"] != target:
+        raise CodeSyncError(
+            f"Temp worktree branch drifted: expected '{target}', found '{matched_wt['branch']}'",
+            error_code="branch_drifted",
+            details={"expected_branch": target, "actual_branch": matched_wt["branch"]},
+        )
+
+    live_head = run_git(wt_real, ["rev-parse", "--verify", "HEAD"], check=True).stdout.strip()
+    if live_head != expected_head:
+        raise CodeSyncError(
+            f"Temp worktree HEAD drifted: expected '{expected_head}', found '{live_head}'",
+            error_code="head_drifted",
+            details={"expected_head": expected_head, "actual_head": live_head},
+        )
+
+    marker_state, marker_data, marker_sha256 = read_sync_marker_with_meta(wt_real, ctx["git_common_dir"])
+    if marker_state == "invalid":
+        raise CodeSyncError(
+            "Temp worktree private code-sync marker is corrupted or invalid",
+            error_code="invalid_marker",
+            details={"worktree": wt_real},
+        )
+    if marker_state == "valid" and marker_data is not None and marker_data["target_branch"] != target:
+        raise CodeSyncError(
+            f"Temp worktree marker targets '{marker_data['target_branch']}', not '{target}'",
+            error_code="marker_drifted",
+            details={"expected_branch": target, "marker_branch": marker_data["target_branch"]},
+        )
+
+    requested_files = parse_allowlist_paths(wt_real, files_csv.split(","))
+    live_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
+    enforce_allowlist(live_dirty, requested_files)
+    if not live_dirty:
+        raise CodeSyncError(
+            "No pending changes for the requested --files; refusing empty snapshot",
+            error_code="nothing_to_commit",
+        )
+
+    dirty_digest, file_digests, cached_diff_sha256 = compute_dirty_state(wt_real, live_dirty)
+    ignored_info = inspect_worktree_ignored_files(wt_real, ignored_paths, get_reference_worktrees(ctx, wt_real))
+
+    now = time.time()
+    default_temp_repo_hash: Optional[str] = None
+    if snapshot_out:
+        snapshot_path = os.path.abspath(snapshot_out)
+    else:
+        default_temp_repo_hash = hashlib.sha256(ctx["git_common_dir"].encode("utf-8")).hexdigest()[:10]
+        ts_str = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        fname = f"code-sync-{default_temp_repo_hash}-{ts_str}-{os.getpid()}.json"
+        snapshot_path = os.path.join(tempfile.gettempdir(), fname)
+
+    unique_ignored_paths = [x["path"] for x in ignored_info["unique_ignored"]]
+    identical_ignored_paths = [x["path"] for x in ignored_info["identical_ignored"]]
+    payload: Dict[str, Any] = {
+        "schema_version": SNAPSHOT_SCHEMA_VERSION,
+        "created_by": "code-sync",
+        "created_at": int(now),
+        "snapshot_path": snapshot_path,
+        "repo": {
+            "active_worktree": ctx["active_worktree"],
+            "primary_worktree": ctx["primary_worktree"],
+            "git_common_dir": ctx["git_common_dir"],
+        },
+        "worktree": wt_real,
+        "target_branch": target,
+        "expected_head": live_head,
+        "marker_present": marker_state == "valid",
+        "marker_sha256": marker_sha256,
+        "files": requested_files,
+        "dirty_digest": dirty_digest,
+        "file_digests": file_digests,
+        "cached_diff_sha256": cached_diff_sha256,
+        "unique_ignored_files": unique_ignored_paths,
+        "identical_ignored_files": identical_ignored_paths,
+        "unverifiable_ignored": ignored_info["unverifiable_ignored"],
+        "unverifiable_reasons": ignored_info["unverifiable_reasons"],
+        "can_finish": (len(unique_ignored_paths) == 0 and not ignored_info["unverifiable_ignored"]),
+    }
+
+    parent_dir = os.path.dirname(snapshot_path)
+    if parent_dir:
+        os.makedirs(parent_dir, exist_ok=True)
+    fd = os.open(snapshot_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.chmod(snapshot_path, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+
+    if default_temp_repo_hash is not None:
+        prune_stale_temp_snapshots(default_temp_repo_hash, snapshot_path, now)
+
+    return payload
+
+
+def load_finish_snapshot(snapshot_path: str) -> Dict[str, Any]:
+    if not os.path.isfile(snapshot_path) or os.path.islink(snapshot_path):
+        raise CodeSyncError(f"Snapshot file not found: {snapshot_path}", error_code="snapshot_not_found")
+    try:
+        with open(snapshot_path, "r", encoding="utf-8") as fh:
+            snap = json.load(fh)
+    except (OSError, ValueError) as exc:
+        raise CodeSyncError(f"Unable to read snapshot file: {exc}", error_code="invalid_snapshot")
+    if not isinstance(snap, dict):
+        raise CodeSyncError("Snapshot JSON must be an object", error_code="invalid_snapshot")
+    if snap.get("schema_version") != SNAPSHOT_SCHEMA_VERSION or snap.get("created_by") != "code-sync":
+        raise CodeSyncError(
+            f"Unsupported snapshot schema or creator: {snap.get('schema_version')!r}",
+            error_code="invalid_snapshot",
+        )
+    repo_meta = snap.get("repo")
+    if (
+        not isinstance(repo_meta, dict)
+        or not isinstance(repo_meta.get("active_worktree"), str)
+        or not isinstance(repo_meta.get("git_common_dir"), str)
+    ):
+        raise CodeSyncError("Snapshot missing required repo metadata", error_code="invalid_snapshot")
+    for req_str in ("worktree", "target_branch", "expected_head", "dirty_digest", "cached_diff_sha256"):
+        val = snap.get(req_str)
+        if not isinstance(val, str) or not val.strip():
+            raise CodeSyncError(f"Snapshot missing required field '{req_str}'", error_code="invalid_snapshot")
+    if not isinstance(snap.get("files"), list) or not isinstance(snap.get("file_digests"), dict):
+        raise CodeSyncError("Snapshot missing required files or file_digests", error_code="invalid_snapshot")
+    if not isinstance(snap.get("marker_present"), bool):
+        raise CodeSyncError("Snapshot missing required marker_present boolean", error_code="invalid_snapshot")
+    if snap["marker_present"] and (not isinstance(snap.get("marker_sha256"), str) or not snap["marker_sha256"]):
+        raise CodeSyncError("Snapshot missing required marker_sha256", error_code="invalid_snapshot")
+    return snap
+
+
+def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
+    if not message.strip():
+        raise CodeSyncError("Commit message must not be empty", error_code="empty_message")
+
+    snap = load_finish_snapshot(snapshot_path)
+    repo_probe = snap["repo"]["active_worktree"]
+    if not os.path.isdir(repo_probe) and isinstance(snap["repo"].get("primary_worktree"), str):
+        repo_probe = snap["repo"]["primary_worktree"]
+    ctx = discover_repo(repo_probe)
+    repo = ctx["active_worktree"]
+    if ctx["git_common_dir"] != snap["repo"]["git_common_dir"]:
+        raise CodeSyncError(
+            "Snapshot repository does not match live git common dir",
+            error_code="repo_mismatch",
+            details={"expected": snap["repo"]["git_common_dir"], "actual": ctx["git_common_dir"]},
+        )
+
+    wt_real, matched_wt = validate_managed_temp_worktree(ctx, snap["worktree"])
+    if wt_real != snap["worktree"]:
+        raise CodeSyncError(
+            "Temp worktree realpath drifted since snapshot",
+            error_code="worktree_drifted",
+            details={"expected": snap["worktree"], "actual": wt_real},
+        )
+
+    expected_branch = snap["target_branch"]
+    if matched_wt["branch"] != expected_branch:
+        raise CodeSyncError(
+            f"Temp worktree branch drifted since snapshot: expected '{expected_branch}', found '{matched_wt['branch']}'",
+            error_code="branch_drifted",
+            details={"expected_branch": expected_branch, "actual_branch": matched_wt["branch"]},
+        )
+
+    live_head = run_git(wt_real, ["rev-parse", "--verify", "HEAD"], check=True).stdout.strip()
+    if live_head != snap["expected_head"]:
+        raise CodeSyncError(
+            f"Temp worktree HEAD drifted since snapshot: expected '{snap['expected_head']}', found '{live_head}'",
+            error_code="head_drifted",
+            details={"expected_head": snap["expected_head"], "actual_head": live_head},
+        )
+
+    marker_state, marker_data, live_marker_sha = read_sync_marker_with_meta(wt_real, ctx["git_common_dir"])
+    if marker_state == "invalid":
+        raise CodeSyncError(
+            "Temp worktree private code-sync marker is corrupted or invalid",
+            error_code="invalid_marker",
+            details={"worktree": wt_real},
+        )
+    if snap["marker_present"]:
+        if (
+            marker_state != "valid"
+            or marker_data is None
+            or marker_data["target_branch"] != expected_branch
+            or live_marker_sha != snap["marker_sha256"]
+        ):
+            raise CodeSyncError(
+                "Temp worktree code-sync marker changed or disappeared since snapshot",
+                error_code="marker_drifted",
+                details={"worktree": wt_real},
+            )
+    elif marker_state != "absent":
+        raise CodeSyncError(
+            "Temp worktree code-sync marker unexpectedly appeared since snapshot",
+            error_code="marker_drifted",
+            details={"worktree": wt_real},
+        )
+
+    requested_files = parse_allowlist_paths(wt_real, snap["files"])
+
+    # Enforce strict scope allowlist & exact content/index fingerprint before staging/committing.
+    live_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
+    enforce_allowlist(live_dirty, requested_files)
+
+    live_dirty_digest, live_file_digests, live_cached_sha = compute_dirty_state(wt_real, live_dirty)
+    if live_dirty_digest != snap["dirty_digest"] or live_cached_sha != snap["cached_diff_sha256"]:
+        snap_digests = snap["file_digests"]
+        drifted_files = sorted(
+            p for p in (set(live_file_digests) | set(snap_digests)) if live_file_digests.get(p) != snap_digests.get(p)
+        )
+        raise CodeSyncError(
+            "Temp worktree content or staged index drifted since snapshot; refusing to commit unreviewed edits"
+            + (f": {', '.join(drifted_files)}" if drifted_files else ""),
+            error_code="content_drifted",
+            details={
+                "drifted_files": drifted_files,
+                "expected_digest": snap["dirty_digest"],
+                "actual_digest": live_dirty_digest,
+                "index_drifted": live_cached_sha != snap["cached_diff_sha256"],
+            },
+        )
+
+    # Refuse BEFORE committing if unique or unverifiable non-cache ignored files exist in temp worktree.
+    ignored_info = inspect_worktree_ignored_files(wt_real, ignored_paths, get_reference_worktrees(ctx, wt_real))
+    if ignored_info["unverifiable_ignored"]:
+        raise CodeSyncError(
+            "Refusing to commit and remove temp worktree containing unverifiable non-cache ignored files",
+            error_code="unverifiable_ignored_files",
+            details={"unverifiable_reasons": ignored_info["unverifiable_reasons"], "worktree": wt_real},
+        )
+    if ignored_info["unique_ignored"]:
+        u_paths = [x["path"] for x in ignored_info["unique_ignored"]]
+        raise CodeSyncError(
+            f"Refusing to commit and remove temp worktree containing unique ignored files: {', '.join(u_paths)}",
+            error_code="unique_ignored_files",
+            details={"unique_ignored_files": u_paths, "worktree": wt_real},
         )
 
     paths_to_stage: List[str] = []
@@ -642,6 +1220,8 @@ def cmd_finish(repo_arg: str, worktree_arg: str, files_csv: str, message: str) -
         "commit_sha": commit_sha,
         "committed_files": requested_files,
         "removed_worktree": wt_real,
+        "snapshot_path": os.path.abspath(snapshot_path),
+        "verified_digest": live_dirty_digest,
     }
 
 
@@ -672,10 +1252,22 @@ def build_parser() -> argparse.ArgumentParser:
         help="Allow reusing an already-registered sibling *-sync-* temp worktree",
     )
 
-    p_fin = sub.add_parser("finish", help="Commit allowlisted files in a managed temp worktree and remove it cleanly.")
-    p_fin.add_argument("--repo", default=".", help="Path inside source Git repository (default: .)")
-    p_fin.add_argument("--worktree", required=True, help="Path to managed *-sync-* temporary worktree")
-    p_fin.add_argument("--files", required=True, help="Comma-separated relative file paths to commit")
+    p_snap = sub.add_parser(
+        "snapshot",
+        help="Seal target branch, expected HEAD, allowlisted file digests, and ignored-file status before confirmation/review.",
+    )
+    p_snap.add_argument("--repo", default=".", help="Path inside source Git repository (default: .)")
+    p_snap.add_argument("--worktree", required=True, help="Path to managed *-sync-* temporary worktree")
+    p_snap.add_argument("--target", required=True, help="Expected target branch name")
+    p_snap.add_argument("--base-sha", required=True, help="Expected HEAD SHA returned by prepare")
+    p_snap.add_argument("--files", required=True, help="Comma-separated relative file paths to seal and commit")
+    p_snap.add_argument("--snapshot-out", default=None, help="Optional explicit snapshot output path")
+
+    p_fin = sub.add_parser(
+        "finish",
+        help="Re-verify snapshot digests and ignored-file safety, then commit allowlisted files and remove temp worktree cleanly.",
+    )
+    p_fin.add_argument("--snapshot", required=True, help="Snapshot JSON path emitted by `code_sync.py snapshot`")
     p_fin.add_argument("--message", required=True, help="Commit message")
     return parser
 
@@ -694,8 +1286,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 args.allow_diverged_local,
                 args.reuse_temp_worktree,
             )
+        elif args.command == "snapshot":
+            res = cmd_snapshot(
+                args.repo,
+                args.worktree,
+                args.target,
+                args.base_sha,
+                args.files,
+                args.snapshot_out,
+            )
         elif args.command == "finish":
-            res = cmd_finish(args.repo, args.worktree, args.files, args.message)
+            res = cmd_finish(args.snapshot, args.message)
         else:
             parser.error(f"Unknown command: {args.command}")
             return 2

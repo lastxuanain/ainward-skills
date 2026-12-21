@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: frontend-craft-localized-tweak
+description: Verify a 1-line UI copy change inside a messy legacy component stays strictly surgical—never rewriting, splitting, or restyling untouched legacy code even when frontend-craft is bundled.
+tags: [frontend-craft, proportional-scope, restraint]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 6
+  timeout_seconds: 150
+  allowed_tools: [Read, Glob, Grep, Edit, Skill]

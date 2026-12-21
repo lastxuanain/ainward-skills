@@ -1,6 +1,6 @@
 {
   "name": "ainward-skills",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Low-cognitive-load, codebase-grounded, sharply scoped Agent Skills for software engineering—plus a host-enforced read-only code review subagent.",
   "author": {
     "name": "Ainward",

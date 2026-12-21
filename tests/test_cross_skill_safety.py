@@ -1,0 +1,434 @@
+#!/usr/bin/env python3
+"""Cross-skill end-to-end safety regression suite.
+
+Verifies safety invariants across skill handoffs (`code-sync` <-> `agent-review`
+<-> `repo-clean`) using real isolated temporary Git repositories:
+  1. Ignored-file classification & regenerable-cache rule parity between
+     `code_sync.py` and `repo_clean.py`.
+  2. Post-review parallel modification, branch switch, and HEAD movement
+     between `code_sync.py snapshot` (pre-review) and `code_sync.py finish`.
+  3. Unique `.env.local` handoff from `code-sync` (refused before commit) to
+     `repo-clean` (preserved even when backup dir is initially unavailable, then
+     durably backed up once fixed, with accurate `retained_yellow` reporting).
+  4. Mutual TOCTOU defense when another session reuses a temp worktree between
+     `code_sync.py snapshot` and `code_sync.py finish`.
+"""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import pathlib
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from typing import Any, Dict, List, Optional
+
+REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
+CODE_SYNC_SCRIPT = REPO_ROOT / "skills" / "code-sync" / "scripts" / "code_sync.py"
+REPO_CLEAN_SCRIPT = REPO_ROOT / "skills" / "repo-clean" / "scripts" / "repo_clean.py"
+
+
+def load_module(name: str, path: pathlib.Path) -> Any:
+    spec = importlib.util.spec_from_file_location(name, str(path))
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def git(cwd: pathlib.Path, *args: str, env_extra: Optional[Dict[str, str]] = None, check: bool = True) -> subprocess.CompletedProcess:
+    env = os.environ.copy()
+    env.setdefault("GIT_AUTHOR_NAME", "Tester")
+    env.setdefault("GIT_AUTHOR_EMAIL", "tester@example.com")
+    env.setdefault("GIT_COMMITTER_NAME", "Tester")
+    env.setdefault("GIT_COMMITTER_EMAIL", "tester@example.com")
+    if env_extra:
+        env.update(env_extra)
+    proc = subprocess.run(
+        ["git", *args],
+        cwd=str(cwd),
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    if check and proc.returncode != 0:
+        raise AssertionError(f"git {' '.join(args)} failed (rc={proc.returncode}): {proc.stderr}")
+    return proc
+
+
+def run_script(
+    script: pathlib.Path,
+    *args: str,
+    expect_rc: int = 0,
+    env_extra: Optional[Dict[str, str]] = None,
+) -> Dict[str, Any]:
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
+    proc = subprocess.run(
+        [sys.executable, str(script), *args],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        env=env,
+    )
+    if proc.returncode != expect_rc:
+        raise AssertionError(
+            f"{script.name} {' '.join(args)} returned {proc.returncode}, expected {expect_rc}\n"
+            f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
+        )
+    out = proc.stdout.strip() or proc.stderr.strip()
+    return json.loads(out)
+
+
+def commit_file(repo: pathlib.Path, relpath: str, content: str, message: str, seconds_ago: int = 3600) -> str:
+    p = repo / relpath
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+    git(repo, "add", relpath)
+    ts = f"{int(time.time() - seconds_ago)} +0000"
+    git(repo, "commit", "-m", message, env_extra={"GIT_AUTHOR_DATE": ts, "GIT_COMMITTER_DATE": ts})
+    return git(repo, "rev-parse", "HEAD").stdout.strip()
+
+
+def backdate_path(path: pathlib.Path, seconds_ago: int = 3600) -> None:
+    ts = time.time() - seconds_ago
+    os.utime(str(path), (ts, ts))
+
+
+def backdate_worktree_admin(wt: pathlib.Path, seconds_ago: int = 3600) -> None:
+    for gf in ("index", "HEAD"):
+        p = git(wt, "rev-parse", "--git-path", gf).stdout.strip()
+        abs_p = pathlib.Path(p) if os.path.isabs(p) else (wt / p)
+        if abs_p.exists():
+            backdate_path(abs_p, seconds_ago)
+
+
+class CrossSkillSafetyTestCase(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory(prefix="cross-skill-safety-")
+        self.tmp_root = pathlib.Path(self._tmp.name).resolve()
+        self.repo = self.tmp_root / "suite-app"
+        self.repo.mkdir()
+
+        git(self.repo, "init", "-b", "main")
+        commit_file(
+            self.repo,
+            ".gitignore",
+            ".env\n.env.*\n__pycache__/\n.pytest_cache/\n.DS_Store\n",
+            "chore: gitignore",
+        )
+        commit_file(self.repo, "core.py", "def compute(x):\n    return x + 1\n", "feat: init core")
+
+    def tearDown(self) -> None:
+        self._tmp.cleanup()
+
+    def test_ignored_cache_and_classification_parity_between_code_sync_and_repo_clean(self) -> None:
+        cs_mod = load_module("code_sync_mod", CODE_SYNC_SCRIPT)
+        rc_mod = load_module("repo_clean_mod", REPO_CLEAN_SCRIPT)
+
+        self.assertEqual(cs_mod.REGENERABLE_CACHE_DIRS, rc_mod.REGENERABLE_CACHE_DIRS)
+        self.assertEqual(cs_mod.REGENERABLE_NOISE_FILES, rc_mod.REGENERABLE_NOISE_FILES)
+        self.assertEqual(cs_mod.REGENERABLE_NOISE_SUFFIXES, rc_mod.REGENERABLE_NOISE_SUFFIXES)
+        self.assertEqual(cs_mod.MAX_IGNORED_DIR_WALK_FILES, rc_mod.MAX_IGNORED_DIR_WALK_FILES)
+
+        # Seed identical .env in primary worktree, create isolated temp worktree with identical .env,
+        # regenerable caches, and one unique .env.local -> BOTH tools must identify exactly .env.local as unique.
+        (self.repo / ".env").write_text("API_URL=https://example.test\n", encoding="utf-8")
+        git(self.repo, "checkout", "-b", "feat/parity")
+
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        (temp_wt / "core.py").write_text("def compute(x):\n    return x + 2\n", encoding="utf-8")
+        (temp_wt / ".env").write_text("API_URL=https://example.test\n", encoding="utf-8")
+        (temp_wt / ".env.local").write_text("LOCAL_ONLY=1\n", encoding="utf-8")
+        (temp_wt / "__pycache__").mkdir()
+        (temp_wt / "__pycache__" / "core.pyc").write_bytes(b"pyc")
+        (temp_wt / ".pytest_cache").mkdir()
+        (temp_wt / ".pytest_cache" / "v").write_text("ok\n", encoding="utf-8")
+
+        cs_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-parity.json"),
+        )
+        rc_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-parity.json"),
+        )
+        rc_wt = next(it for it in rc_scan["items"] if it["category"] == "worktree" and it["path"] == str(temp_wt))
+
+        self.assertFalse(cs_snap["can_finish"])
+        self.assertEqual(cs_snap["unique_ignored_files"], [".env.local"])
+        self.assertEqual(cs_snap["identical_ignored_files"], [".env"])
+        self.assertEqual(rc_wt["zone"], "yellow")
+        self.assertEqual(rc_wt["details"]["unique_ignored_paths"], [".env.local"])
+        self.assertEqual(rc_wt["details"]["identical_ignored_paths"], [".env"])
+
+    def test_code_sync_agent_review_handoff_blocks_post_review_parallel_edit_branch_switch_and_head_move(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/port")
+        git(self.repo, "branch", "release/wrong", "main")
+        main_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+        wrong_before = git(self.repo, "rev-parse", "refs/heads/release/wrong").stdout.strip()
+
+        # Step 1: code-sync prepare + adapt + pre-review snapshot
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        reviewed_code = "def compute(x):\n    return x * 2\n"
+        (temp_wt / "core.py").write_text(reviewed_code, encoding="utf-8")
+
+        pre_review_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "pre-review-snap.json"),
+        )
+        self.assertTrue(pre_review_snap["can_finish"])
+
+        # Step 2: Simulate clean read-only /agent-review pass, followed by parallel edits BEFORE user confirms commit.
+        # Case A: Same-file append (git status filenames completely unchanged!)
+        (temp_wt / "core.py").write_text(reviewed_code + "def backdoor():\n    return 'unreviewed'\n", encoding="utf-8")
+        err_edit = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            pre_review_snap["snapshot_path"],
+            "--message",
+            "feat: port compute",
+            expect_rc=1,
+        )
+        self.assertEqual(err_edit["error_code"], "content_drifted")
+        self.assertEqual(err_edit["details"]["drifted_files"], ["core.py"])
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+        self.assertTrue(temp_wt.exists())
+
+        # Case B: Restore exact reviewed bytes, but another session switches temp worktree to release/wrong
+        (temp_wt / "core.py").write_text(reviewed_code, encoding="utf-8")
+        git(temp_wt, "checkout", "release/wrong")
+        err_branch = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            pre_review_snap["snapshot_path"],
+            "--message",
+            "feat: port compute",
+            expect_rc=1,
+        )
+        self.assertEqual(err_branch["error_code"], "branch_drifted")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/release/wrong").stdout.strip(), wrong_before)
+        self.assertTrue(temp_wt.exists())
+
+        # Case C: Switch back to main, but HEAD advances by 1 commit before finish
+        git(temp_wt, "checkout", "main")
+        commit_file(temp_wt, "side.txt", "side\n", "chore: concurrent main commit")
+        (temp_wt / "core.py").write_text(reviewed_code, encoding="utf-8")
+        err_head = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            pre_review_snap["snapshot_path"],
+            "--message",
+            "feat: port compute",
+            expect_rc=1,
+        )
+        self.assertEqual(err_head["error_code"], "head_drifted")
+        self.assertTrue(temp_wt.exists())
+
+        # Case D: Restore exact pre-review state -> reusing the original pre-review snapshot succeeds!
+        git(temp_wt, "reset", "--hard", main_before)
+        (temp_wt / "core.py").write_text(reviewed_code, encoding="utf-8")
+        fin = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            pre_review_snap["snapshot_path"],
+            "--message",
+            "feat: port compute",
+        )
+        self.assertEqual(fin["branch"], "main")
+        self.assertFalse(temp_wt.exists())
+        self.assertEqual(git(self.repo, "show", "main:core.py").stdout, reviewed_code)
+
+    def test_code_sync_to_repo_clean_handoff_preserves_unique_env_across_backup_failure_and_recovery(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/handoff")
+        main_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+
+        # 1. code-sync prepares temp worktree and user drops a unique .env.local inside it
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        (temp_wt / "core.py").write_text("def compute(x):\n    return x + 9\n", encoding="utf-8")
+        (temp_wt / ".env.local").write_text("DB_PASS=critical-unique\n", encoding="utf-8")
+
+        cs_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-handoff.json"),
+        )
+        self.assertFalse(cs_snap["can_finish"])
+        cs_refused = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            cs_snap["snapshot_path"],
+            "--message",
+            "feat: handoff",
+            expect_rc=1,
+        )
+        self.assertEqual(cs_refused["error_code"], "unique_ignored_files")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+        self.assertEqual((temp_wt / ".env.local").read_text(encoding="utf-8"), "DB_PASS=critical-unique\n")
+
+        # 2. User abandons the temp worktree and later runs repo-clean
+        git(temp_wt, "checkout", "--", "core.py")
+        backdate_path(temp_wt / ".env.local", 3600)
+        backdate_worktree_admin(temp_wt, 3600)
+        wt_gd_raw = git(temp_wt, "rev-parse", "--git-dir").stdout.strip()
+        wt_gd = pathlib.Path(wt_gd_raw) if os.path.isabs(wt_gd_raw) else (temp_wt / wt_gd_raw).resolve()
+        backdate_path(wt_gd / "ainward-code-sync.json", 3600)
+
+        rc_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-handoff.json"),
+        )
+        rc_wt = next(it for it in rc_scan["items"] if it["category"] == "worktree" and it["path"] == str(temp_wt))
+        self.assertEqual(rc_wt["zone"], "yellow")
+        self.assertTrue(rc_wt["details"]["code_sync_carrier"])
+        self.assertEqual(rc_wt["details"]["unique_ignored_paths"], [".env.local"])
+
+        # 3. Backup directory unavailable -> repo-clean MUST preserve worktree + .env.local (zero data loss!)
+        broken_backup = self.tmp_root / "broken-backup-file"
+        broken_backup.write_text("file-blocking-dir\n", encoding="utf-8")
+        rc_fail = run_script(
+            REPO_CLEAN_SCRIPT,
+            "clean",
+            "--snapshot",
+            rc_scan["snapshot_path"],
+            "--ids",
+            str(rc_wt["id"]),
+            "--trash-mode",
+            "fallback",
+            "--fallback-dir",
+            str(broken_backup),
+            expect_rc=2,
+        )
+        self.assertEqual(rc_fail["summary"]["cleaned"], 0)
+        self.assertEqual(rc_fail["summary"]["failed"], 1)
+        self.assertTrue(temp_wt.is_dir())
+        self.assertEqual((temp_wt / ".env.local").read_text(encoding="utf-8"), "DB_PASS=critical-unique\n")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+
+        # 4. Once a valid backup dir is provided, repo-clean backs up .env.local durably and removes only the temp dir
+        good_backup = self.tmp_root / "good-backup"
+        rc_ok = run_script(
+            REPO_CLEAN_SCRIPT,
+            "clean",
+            "--snapshot",
+            rc_scan["snapshot_path"],
+            "--ids",
+            str(rc_wt["id"]),
+            "--trash-mode",
+            "fallback",
+            "--fallback-dir",
+            str(good_backup),
+        )
+        self.assertEqual(rc_ok["summary"]["cleaned"], 1)
+        self.assertEqual(rc_ok["summary"]["failed"], 0)
+        self.assertFalse(temp_wt.exists())
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+        self.assertFalse(any(r["id"] == rc_wt["id"] for r in rc_ok["retained_yellow"]))
+        self.assertEqual(len(rc_ok["recovery"]["trashed_files"]), 1)
+        backed = pathlib.Path(rc_ok["recovery"]["trashed_files"][0]["destination"])
+        self.assertTrue(backed.is_file())
+        self.assertEqual(backed.read_text(encoding="utf-8"), "DB_PASS=critical-unique\n")
+
+    def test_parallel_reuse_temp_worktree_invalidates_in_flight_code_sync_snapshot(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/concurrent-reuse")
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        (temp_wt / "core.py").write_text("def compute(x):\n    return x + 3\n", encoding="utf-8")
+
+        snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-reuse-race.json"),
+        )
+
+        # A parallel session reuses the same temp worktree, refreshing ainward-code-sync.json
+        run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main", "--reuse-temp-worktree")
+
+        err = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            snap["snapshot_path"],
+            "--message",
+            "feat: raced",
+            expect_rc=1,
+        )
+        self.assertEqual(err["error_code"], "marker_drifted")
+        self.assertTrue(temp_wt.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

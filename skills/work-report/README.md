@@ -52,8 +52,13 @@ Completed — 2 modules / 4 files | Checks: `pnpm test auth` passed, E2E not ver
 
 ## Installation
 
-Install globally via `npx skills add lastxuanain/ainward-skills --skill work-report -g`, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh):
-
 ```bash
-./scripts/link.sh
+# Option 1 (Recommended): clone + symlink via scripts/link.sh
+git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+~/ainward-skills/scripts/link.sh --skills work-report
+
+# Option 3 (Zero-clone skills only): install globally via npx skills
+npx skills add lastxuanain/ainward-skills --skill work-report -g
 ```
+
+For **Option 2 (Native Plugin)** across Claude Code, Antigravity, and Codex, see the [root README](../../README.md#quick-start--installation).

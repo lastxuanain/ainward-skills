@@ -1916,6 +1916,61 @@ def make_unique_dest(dest_path: str) -> str:
         n += 1
 
 
+def resolve_fallback_base_dir(fallback_dir: Optional[str], repo_slug: str, run_ts: str) -> str:
+    return fallback_dir or os.path.join(
+        os.path.expanduser("~"),
+        ".local",
+        "share",
+        "repo-clean-trash",
+        repo_slug,
+        run_ts,
+    )
+
+
+def try_move_to_os_trash(
+    abs_path: str,
+    *,
+    orig_label: str,
+    dry_run: bool,
+) -> Optional[Dict[str, str]]:
+    """Best-effort move to OS Trash; returns recovery record on success or None if unavailable/failed."""
+    if sys.platform == "darwin" and shutil.which("trash"):
+        method = "macos_trash"
+        dest_desc = os.path.join(os.path.expanduser("~"), ".Trash", os.path.basename(abs_path))
+        if dry_run:
+            return {"original": orig_label, "method": method, "destination": dest_desc}
+        try:
+            proc = subprocess.run(["trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if proc.returncode == 0 and not os.path.lexists(abs_path):
+                return {"original": orig_label, "method": method, "destination": dest_desc}
+        except OSError:
+            pass
+
+    if shutil.which("gio"):
+        method = "gio_trash"
+        if dry_run:
+            return {"original": orig_label, "method": method, "destination": "OS Trash (gio)"}
+        try:
+            proc = subprocess.run(["gio", "trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if proc.returncode == 0 and not os.path.lexists(abs_path):
+                return {"original": orig_label, "method": method, "destination": "OS Trash (gio)"}
+        except OSError:
+            pass
+
+    if shutil.which("trash-put"):
+        method = "trash_put"
+        if dry_run:
+            return {"original": orig_label, "method": method, "destination": "OS Trash (trash-put)"}
+        try:
+            proc = subprocess.run(["trash-put", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            if proc.returncode == 0 and not os.path.lexists(abs_path):
+                return {"original": orig_label, "method": method, "destination": "OS Trash (trash-put)"}
+        except OSError:
+            pass
+
+    return None
+
+
 def move_to_trash_or_fallback(
     abs_path: str,
     rel_hint: str,
@@ -1929,43 +1984,12 @@ def move_to_trash_or_fallback(
     """Move a file or directory to OS Trash, falling back to an out-of-repo backup dir."""
     orig_label = original_override or abs_path
     if trash_mode == "auto":
-        if sys.platform == "darwin" and shutil.which("trash"):
-            method = "macos_trash"
-            dest_desc = os.path.join(os.path.expanduser("~"), ".Trash", os.path.basename(abs_path))
-            if not dry_run:
-                proc = subprocess.run(["trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                if proc.returncode == 0:
-                    return {"original": orig_label, "method": method, "destination": dest_desc}
-            else:
-                return {"original": orig_label, "method": method, "destination": dest_desc}
-
-        if shutil.which("gio"):
-            method = "gio_trash"
-            if not dry_run:
-                proc = subprocess.run(["gio", "trash", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                if proc.returncode == 0:
-                    return {"original": orig_label, "method": method, "destination": "OS Trash (gio)"}
-            else:
-                return {"original": orig_label, "method": method, "destination": "OS Trash (gio)"}
-
-        if shutil.which("trash-put"):
-            method = "trash_put"
-            if not dry_run:
-                proc = subprocess.run(["trash-put", abs_path], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-                if proc.returncode == 0:
-                    return {"original": orig_label, "method": method, "destination": "OS Trash (trash-put)"}
-            else:
-                return {"original": orig_label, "method": method, "destination": "OS Trash (trash-put)"}
+        trash_rec = try_move_to_os_trash(abs_path, orig_label=orig_label, dry_run=dry_run)
+        if trash_rec is not None:
+            return trash_rec
 
     # Fallback: out-of-repo timestamped safe backup directory.
-    base_dir = fallback_dir or os.path.join(
-        os.path.expanduser("~"),
-        ".local",
-        "share",
-        "repo-clean-trash",
-        repo_slug,
-        run_ts,
-    )
+    base_dir = resolve_fallback_base_dir(fallback_dir, repo_slug, run_ts)
     safe_rel = normalize_relpath(rel_hint).lstrip("/")
     if not safe_rel or safe_rel.startswith(".."):
         safe_rel = os.path.basename(abs_path)
@@ -1976,16 +2000,99 @@ def move_to_trash_or_fallback(
     return {"original": orig_label, "method": "fallback_dir", "destination": dest}
 
 
-def stage_copy_file(src_path: str, staging_root: str, idx: int) -> str:
-    """Copy a file or symlink into a private staging directory without mutating src_path."""
-    slot_dir = os.path.join(staging_root, str(idx))
-    os.makedirs(slot_dir, exist_ok=True)
-    dst = os.path.join(slot_dir, os.path.basename(src_path))
-    if os.path.islink(src_path):
-        os.symlink(os.readlink(src_path), dst)
-    else:
-        shutil.copy2(src_path, dst)
-    return dst
+def ensure_dirs_tracking(dir_path: str, created_dirs: List[str]) -> None:
+    """Create missing directories from top down while recording only newly created ones."""
+    norm = os.path.normpath(os.path.abspath(dir_path))
+    missing: List[str] = []
+    cur = norm
+    while cur and not os.path.exists(cur):
+        if os.path.lexists(cur):
+            raise RepoCleanError(f"Backup directory path is not a directory: {cur}")
+        missing.append(cur)
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    if cur and not os.path.isdir(cur):
+        raise RepoCleanError(f"Backup directory path is not a directory: {cur}")
+    for d in reversed(missing):
+        os.mkdir(d)
+        created_dirs.append(d)
+
+
+def prune_empty_created_dirs(created_dirs: Sequence[str]) -> None:
+    for d in reversed(created_dirs):
+        try:
+            os.rmdir(d)
+        except OSError:
+            pass
+
+
+def cleanup_durable_backups(created_files: Sequence[str], created_dirs: Sequence[str]) -> None:
+    """Roll back newly written durable backup copies and empty dirs we created."""
+    for fpath in reversed(created_files):
+        try:
+            if os.path.lexists(fpath):
+                os.unlink(fpath)
+        except OSError:
+            pass
+    prune_empty_created_dirs(created_dirs)
+
+
+def backup_unique_ignored_to_fallback(
+    wt_path: str,
+    wt_slug: str,
+    unique_ignored: Sequence[Dict[str, str]],
+    *,
+    repo_slug: str,
+    run_ts: str,
+    fallback_dir: Optional[str],
+    git_common_dir: str,
+) -> Tuple[List[Tuple[str, str]], List[str], List[str]]:
+    """Copy unique ignored files durably into fallback_dir BEFORE mutating or removing wt_path."""
+    base_dir = resolve_fallback_base_dir(fallback_dir, repo_slug, run_ts)
+    abs_base = os.path.normpath(os.path.abspath(base_dir))
+    real_base = realpath_str(abs_base)
+
+    if os.path.lexists(abs_base) and not os.path.isdir(abs_base):
+        raise RepoCleanError(f"Backup directory path is not a directory: {base_dir}")
+    if path_overlap(abs_base, wt_path) or path_overlap(real_base, wt_path):
+        raise RepoCleanError(f"Refusing to place backup inside target worktree: {base_dir}")
+    if path_overlap(abs_base, git_common_dir) or path_overlap(real_base, git_common_dir):
+        raise RepoCleanError(f"Refusing to place backup inside git directory: {base_dir}")
+
+    backed_up: List[Tuple[str, str]] = []  # (durable_dest, orig_abs)
+    created_files: List[str] = []
+    created_dirs: List[str] = []
+    try:
+        for ufile in unique_ignored:
+            rel_u = ufile["path"]
+            abs_u = os.path.join(wt_path, rel_u)
+            if not os.path.lexists(abs_u):
+                raise RepoCleanError(f"Unique ignored file disappeared before backup: {rel_u}")
+            safe_rel = normalize_relpath(f"worktrees/{wt_slug}/{rel_u}").lstrip("/")
+            if not safe_rel or safe_rel.startswith(".."):
+                safe_rel = os.path.basename(abs_u)
+            dest = make_unique_dest(os.path.join(base_dir, safe_rel))
+            ensure_dirs_tracking(os.path.dirname(dest), created_dirs)
+            if os.path.islink(abs_u):
+                link_target = os.readlink(abs_u)
+                os.symlink(link_target, dest)
+                created_files.append(dest)
+                if not os.path.islink(dest) or os.readlink(dest) != link_target:
+                    raise RepoCleanError(f"Backup symlink verification failed for: {rel_u}")
+            else:
+                src_size = os.lstat(abs_u).st_size
+                shutil.copy2(abs_u, dest)
+                created_files.append(dest)
+                if not os.path.isfile(dest) or os.lstat(dest).st_size != src_size:
+                    raise RepoCleanError(f"Backup file verification failed for: {rel_u}")
+            backed_up.append((dest, abs_u))
+    except Exception:
+        cleanup_durable_backups(created_files, created_dirs)
+        raise
+
+    return backed_up, created_files, created_dirs
 
 
 def verify_worktree_live(
@@ -2229,22 +2336,21 @@ def execute_clean(
                 )
                 continue
 
-            # 1a. Stage copies of unique non-cache ignored files BEFORE mutating wt_path.
-            # Original files stay intact inside wt_path until `git worktree remove` succeeds.
-            staging_root: Optional[str] = None
-            staged_ignored: List[Tuple[str, str, str]] = []  # (staged_path, rel_path, orig_abs)
+            # 1a. Durably back up unique non-cache ignored files into fallback_dir BEFORE mutating wt_path.
+            # If the backup destination is unavailable/unwritable, abort cleanly before removing wt_path.
+            backed_up_ignored: List[Tuple[str, str]] = []  # (durable_dest, orig_abs)
+            backup_created_files: List[str] = []
+            backup_created_dirs: List[str] = []
             if fp["unique_ignored"]:
-                staging_root = tempfile.mkdtemp(prefix="repo-clean-stage-")
-                os.chmod(staging_root, 0o700)
-                try:
-                    for idx_u, ufile in enumerate(fp["unique_ignored"]):
-                        abs_u = os.path.join(wt_path, ufile["path"])
-                        if os.path.lexists(abs_u):
-                            staged_p = stage_copy_file(abs_u, staging_root, idx_u)
-                            staged_ignored.append((staged_p, ufile["path"], abs_u))
-                except Exception:
-                    shutil.rmtree(staging_root, ignore_errors=True)
-                    raise
+                backed_up_ignored, backup_created_files, backup_created_dirs = backup_unique_ignored_to_fallback(
+                    wt_path,
+                    wt_slug,
+                    fp["unique_ignored"],
+                    repo_slug=repo_slug,
+                    run_ts=run_ts,
+                    fallback_dir=fallback_dir,
+                    git_common_dir=ctx["git_common_dir"],
+                )
 
             # 1b. Back up dirty worktree to shared stash list.
             backup_oid: Optional[str] = None
@@ -2255,19 +2361,17 @@ def execute_clean(
                     ["stash", "push", "--include-untracked", "-m", f"repo-clean backup: {label}"],
                 )
                 if st_proc.returncode != 0:
-                    if staging_root:
-                        shutil.rmtree(staging_root, ignore_errors=True)
+                    cleanup_durable_backups(backup_created_files, backup_created_dirs)
                     failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": f"backup stash failed: {st_proc.stderr.strip()}"})
                     continue
                 oid_proc = run_git(repo, ["rev-parse", "--verify", "refs/stash"], check=True)
                 backup_oid = oid_proc.stdout.strip()
                 protected_stash_oids.add(backup_oid)
 
-            # 1c. Remove worktree (never --force). On failure, discard staged copies and roll back backup stash.
+            # 1c. Remove worktree (never --force). On failure, discard newly written backups and roll back backup stash.
             rm_proc = run_git(repo, ["worktree", "remove", wt_path])
             if rm_proc.returncode != 0:
-                if staging_root:
-                    shutil.rmtree(staging_root, ignore_errors=True)
+                cleanup_durable_backups(backup_created_files, backup_created_dirs)
                 rollback_note = ""
                 if backup_oid:
                     apply_proc = run_git(wt_path, ["stash", "apply", "--index", backup_oid])
@@ -2300,7 +2404,12 @@ def execute_clean(
                 )
                 continue
 
-            # 1d. Finalize recovery records and move staged ignored copies into Trash / fallback dir.
+            # Worktree is now physically removed; record immediately so downstream phases and retained_yellow stay truthful.
+            need_worktree_prune = True
+            removed_worktree_paths.add(wt_path)
+
+            # 1d. Finalize recovery records; in auto mode try moving durable backup copies into OS Trash,
+            # keeping them intact in fallback_dir if OS Trash is unavailable or fails.
             if backup_oid:
                 recovery["worktree_backup_stashes"].append(
                     {
@@ -2310,28 +2419,18 @@ def execute_clean(
                         "command": f"git stash apply {backup_oid}",
                     }
                 )
-            if staged_ignored:
-                try:
-                    for staged_p, rel_u, orig_abs in staged_ignored:
-                        rec = move_to_trash_or_fallback(
-                            staged_p,
-                            rel_hint=f"worktrees/{wt_slug}/{rel_u}",
-                            repo_slug=repo_slug,
-                            run_ts=run_ts,
-                            trash_mode=trash_mode,
-                            fallback_dir=fallback_dir,
-                            dry_run=False,
-                            original_override=orig_abs,
-                        )
-                        recovery["trashed_files"].append(rec)
-                finally:
-                    if staging_root:
-                        shutil.rmtree(staging_root, ignore_errors=True)
-            elif staging_root:
-                shutil.rmtree(staging_root, ignore_errors=True)
+            if backed_up_ignored:
+                for dest_path, orig_abs in backed_up_ignored:
+                    if trash_mode == "auto":
+                        trash_rec = try_move_to_os_trash(dest_path, orig_label=orig_abs, dry_run=False)
+                        if trash_rec is not None:
+                            recovery["trashed_files"].append(trash_rec)
+                            continue
+                    recovery["trashed_files"].append(
+                        {"original": orig_abs, "method": "fallback_dir", "destination": dest_path}
+                    )
+                prune_empty_created_dirs(backup_created_dirs)
 
-            need_worktree_prune = True
-            removed_worktree_paths.add(wt_path)
             cleaned.append(
                 {
                     "id": it["id"],
@@ -2498,10 +2597,14 @@ def execute_clean(
             failed.append({"id": it["id"], "category": it["category"], "name": it["name"], "path": it["path"], "error": str(exc)})
 
     cleaned_ids = {c["id"] for c in cleaned}
+    already_gone_ids = {s["id"] for s in skipped if s.get("reason") == "already_gone"}
     retained_yellow = [
         {"id": it["id"], "category": it["category"], "name": it["name"], "path": it["path"]}
         for it in snap.get("items", [])
-        if it["zone"] == "yellow" and it["id"] not in cleaned_ids
+        if it["zone"] == "yellow"
+        and it["id"] not in cleaned_ids
+        and it["id"] not in already_gone_ids
+        and not (it["category"] == "worktree" and it["fingerprint"]["path"] in removed_worktree_paths)
     ]
 
     return {

@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Isolated read-only subagent** code and 3D call-graph regression review (`v2.5.0`): strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), exits in **at most 3 crisp lines on `Pass`**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate when `P0`/`P1` blockers appear. Ships SSOT-synced host-native read-only subagent adapters generated from [`references/reviewer-charter.md`](references/reviewer-charter.md) for Antigravity ([`../../agents/agent-review.md`](../../agents/agent-review.md)), Claude Code ([`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)), Codex ([`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml), OS-level `read-only` sandbox), OpenCode ([`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)), and Cursor ([`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md), `readonly: true`).
+> **Isolated read-only subagent** code and 3D call-graph regression review (`v2.5.1`): strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), exits in **at most 3 crisp lines on `Pass`**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate when `P0`/`P1` blockers appear. Ships SSOT-synced host-native read-only subagent adapters generated from [`references/reviewer-charter.md`](references/reviewer-charter.md) for Antigravity ([`../../agents/agent-review.md`](../../agents/agent-review.md)), Claude Code ([`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)), Codex ([`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml), OS-level `read-only` sandbox), OpenCode ([`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)), and Cursor ([`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md), `readonly: true`).
 
 ## The Problem
 
@@ -64,8 +64,13 @@ Blind spots: Not verified: no product spec provided for stacked promo-code prece
 
 ## Installation
 
-Install globally via `npx skills add lastxuanain/ainward-skills --skill agent-review -g` *(installs the skill + `references/reviewer-charter.md` only—runs via the fallback path without host subagent files)*, or clone the repo and run [`../../scripts/link.sh`](../../scripts/link.sh) (which also symlinks the host-native read-only subagent for Claude Code, Codex, OpenCode, and Cursor; Antigravity loads root `agents/agent-review.md` via native plugin install):
-
 ```bash
-./scripts/link.sh
+# Option 1 (Recommended for Claude Code / Codex / OpenCode / Cursor): clone + symlink skill & host-native read-only subagent
+git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+~/ainward-skills/scripts/link.sh --skills agent-review
+
+# Option 3 (Skills only — lazy-loads references/reviewer-charter.md via fallback without host subagent files):
+npx skills add lastxuanain/ainward-skills --skill agent-review -g
 ```
+
+For **Option 2 (Native Plugin)** — including Antigravity's root `agents/agent-review.md` (`~/.gemini/config/plugins/` or `~/.gemini/config/plugins.json`) and Claude Code's `ainward-skills:agent-review` — see the [root README](../../README.md#quick-start--installation).

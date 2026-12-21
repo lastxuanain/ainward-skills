@@ -52,12 +52,15 @@ Applied guardrails (grounded in repo tokens & `PageShell` / `DataTable` primitiv
 ## Installation
 
 ```bash
+# Option 1 (Recommended): clone + symlink via scripts/link.sh (pass --exclude frontend-craft on backend-only setups)
+git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+~/ainward-skills/scripts/link.sh --skills frontend-craft
+
+# Option 3 (Zero-clone skills only): install globally via npx skills
 npx skills add lastxuanain/ainward-skills --skill frontend-craft -g
-# Or clone and symlink locally (pass --exclude frontend-craft on backend-only setups):
-../../scripts/link.sh
 ```
 
-See the [root README](../../README.md) for full setup details.
+For **Option 2 (Native Plugin)** across Claude Code, Antigravity, and Codex, see the [root README](../../README.md#quick-start--installation).
 
 ## License
 

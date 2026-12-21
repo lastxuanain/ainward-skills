@@ -68,7 +68,16 @@ flowchart LR
 
 ## 安装
 
-使用 `npx skills add lastxuanain/ainward-skills --skill plan-review -g` 全局安装，或克隆仓库后运行根目录一键软链接脚本 [`../../scripts/link.sh`](../../scripts/link.sh)（详见[主仓库文档](../../README.zh-CN.md)）。
+```bash
+# 方式一（推荐）：克隆仓库后通过 scripts/link.sh 软链接本技能
+git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+~/ainward-skills/scripts/link.sh --skills plan-review
+
+# 方式三（零克隆仅装技能）：通过 npx skills 全局安装本技能
+npx skills add lastxuanain/ainward-skills --skill plan-review -g
+```
+
+**方式二（原生插件安装，覆盖 Claude Code / Antigravity / Codex）**详见[主仓库文档](../../README.zh-CN.md#快速安装)。
 
 ## 灵感与致谢
 

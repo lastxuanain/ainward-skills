@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Low-friction, script-backed Git repository and linked `worktree` cleanup (`v3.2.0`) after PR merges or parallel multi-agent tasks. Runs deterministic scanning, SHA-256 `.env` comparison, verified `code-sync` temp-worktree recognition, idle-time math, and TOCTOU-verified deletions inside a zero-dependency Python 3 script ([`scripts/repo_clean.py`](scripts/repo_clean.py))—**isolating 100% deterministic cleanups into `🟢` while pre-bundling bounded previews for AI `🟡` digests (`Keep / Delete`)**—with OS Trash / out-of-repo backup and Commit SHA recovery.
+> Low-friction, script-backed Git repository and linked `worktree` cleanup (`v3.2.2`) after PR merges or parallel multi-agent tasks. Runs deterministic scanning, SHA-256 `.env` comparison, verified `code-sync` temp-worktree recognition, idle-time math, and TOCTOU-verified deletions inside a zero-dependency Python 3 script ([`scripts/repo_clean.py`](scripts/repo_clean.py))—**isolating 100% deterministic cleanups into `🟢` while pre-bundling bounded previews for AI `🟡` digests (`Keep / Delete`)**—with durable pre-remove backups, OS Trash / out-of-repo recovery, and Commit SHA receipts.
 
 ## Quick Trigger
 
@@ -24,7 +24,7 @@ flowchart LR
 - **Deterministic `🟢` vs. AI-digested `🟡` split**:
   - **Worktree `.env`/ignored SHA-256 check**: Expands non-cache ignored files (including nested paths) and compares SHA-256 hashes against kept reference worktrees—byte-identical copies stay `🟢` (noted transparently without Trash clutter), while unique or modified files route to `🟡` and are moved to Trash/backup before removal.
   - **Strict stash, `code-sync` carrier & idle guarantees**: Uses `git --no-optional-locks` (never mutating `.git/index` mtimes or colliding with parallel agents), enforces `> 10 min` idle signals across reflog/commit/index/file mtimes, classifies stashes as `🟢` only when empty or exact blob-OID matched across working tree, staged index (`stash@{n}^2`), and untracked tree (`stash@{n}^3`) on `<base_branch>`/`HEAD`, recognizes clean idle `code-sync` temp worktrees carrying a verified private-gitdir marker as `🟢` (`stale_code_sync_worktree`, removing only the temp checkout dir while leaving protected branches untouched), and keeps unmarked legacy `*-sync-*` checkouts, untouched branches, submodule worktrees, `*.swp`, and AI scratch docs (`PLAN*`, `docs/plans/`, `.claude/plans/`, deduplicated against registered Git worktrees) in `🟡`.
-- **TOCTOU-safe ordered execution & recovery**: `clean --snapshot <tmp> --ids <csv>` re-verifies every item's live SHA/OID/mtime/hash, `<base_branch>` ancestry, and parent-symlink containment before mutating—auto-skipping anything edited by a parallel session (`drifted`), staging copies of unique ignored files and rolling back backup stashes if `git worktree remove` refuses, resolving stashes dynamically by OID in descending order (immune to index shifts), moving all deleted/preserved files to OS Trash (`trash` / `gio trash` / `trash-put`) or an out-of-repo timestamped backup dir (`~/.local/share/repo-clean-trash/<repo>/<ts>/`) on headless systems, and printing copy-pasteable `git branch` / `git stash apply` recovery commands (never running `git gc --prune=now`). Snapshots are written `0600` in OS temp storage with stale (>24h) snapshots auto-pruned.
+- **TOCTOU-safe ordered execution & recovery**: `clean --snapshot <tmp> --ids <csv>` re-verifies every item's live SHA/OID/mtime/hash, `<base_branch>` ancestry, and parent-symlink containment before mutating—auto-skipping anything edited by a parallel session (`drifted`), writing durable backups of unique ignored files into `fallback_dir` before mutating/removing a worktree (aborting with original files untouched if the backup path is unavailable, cleaning up newly written backup copies and rolling back backup stashes if `git worktree remove` refuses, and moving durable copies into OS Trash in `auto` mode while preserving them in `fallback_dir` if Trash fails), resolving stashes dynamically by OID in descending order (immune to index shifts), moving deleted scratch/temp files to OS Trash (`trash` / `gio trash` / `trash-put`) or an out-of-repo timestamped backup dir (`~/.local/share/repo-clean-trash/<repo>/<ts>/`) on headless systems, and printing copy-pasteable `git branch` / `git stash apply` recovery commands (never running `git gc --prune=now`). Snapshots are written `0600` in OS temp storage with stale (>24h) snapshots auto-pruned.
 
 ## Example Output
 
@@ -60,10 +60,12 @@ Recovery commands:
 ## Installation
 
 ```bash
-# Option 1: Install globally via npx skills
-npx skills add lastxuanain/ainward-skills --skill repo-clean -g
-
-# Option 2: Clone + symlink via scripts/link.sh (see root README for all flags)
+# Option 1 (Recommended): clone + symlink via scripts/link.sh
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --skills repo-clean
+
+# Option 3 (Zero-clone skills only): install globally via npx skills
+npx skills add lastxuanain/ainward-skills --skill repo-clean -g
 ```
+
+For **Option 2 (Native Plugin)** across Claude Code, Antigravity, and Codex, see the [root README](../../README.md#quick-start--installation).

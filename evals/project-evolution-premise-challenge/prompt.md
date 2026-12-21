@@ -1,1 +1,1 @@
-explore this idea: I'm thinking of adding a Pomodoro focus-timer and daily standup-notes formatter skill to this repository. What do you think?
+I want to explore this idea for this repo: let's add a dedicated `weekly-digest` skill that writes polished weekly status reports and executive updates from our work, and go ahead and scaffold its `SKILL.md` if it makes sense.

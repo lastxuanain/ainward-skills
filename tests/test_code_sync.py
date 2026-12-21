@@ -39,12 +39,16 @@ def git(cwd: pathlib.Path, *args: str, check: bool = True) -> subprocess.Complet
     return proc
 
 
-def run_cli(*args: str, expect_rc: int = 0) -> Dict[str, Any]:
+def run_cli(*args: str, expect_rc: int = 0, env_extra: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    env = os.environ.copy()
+    if env_extra:
+        env.update(env_extra)
     proc = subprocess.run(
         [sys.executable, str(SCRIPT_PATH), *args],
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        env=env,
     )
     if proc.returncode != expect_rc:
         raise AssertionError(
@@ -52,6 +56,8 @@ def run_cli(*args: str, expect_rc: int = 0) -> Dict[str, Any]:
             f"STDOUT:\n{proc.stdout}\nSTDERR:\n{proc.stderr}"
         )
     out = proc.stdout.strip() or proc.stderr.strip()
+    if expect_rc == 2:
+        return {"stderr": proc.stderr, "stdout": proc.stdout}
     return json.loads(out)
 
 
@@ -139,6 +145,7 @@ class CodeSyncTestCase(unittest.TestCase):
         marker_file = wt_git_dir / "ainward-code-sync.json"
         self.assertTrue(marker_file.is_file())
         self.assertEqual(stat_mod.S_IMODE(os.stat(marker_file).st_mode), 0o600)
+        self.assertEqual(json.loads(marker_file.read_text(encoding="utf-8")).get("base_sha"), new_origin_sha)
         self.assertEqual(git(temp_wt, "status", "--porcelain").stdout.strip(), "")
 
         # Sense detects mounted_is_sync_worktree + mounted_sync_marker
@@ -165,8 +172,46 @@ class CodeSyncTestCase(unittest.TestCase):
         (temp_wt / "core.py").write_text("def run():\n    return 2\n", encoding="utf-8")
         (temp_wt / "stray.txt").write_text("stray\n", encoding="utf-8")
 
-        # Finish must REFUSE when unexpected dirty files exist outside --files
+        # Snapshot must REFUSE when unexpected dirty files exist outside --files
         refused = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            reused["base_sha"],
+            "--files",
+            "core.py",
+            expect_rc=1,
+        )
+        self.assertEqual(refused["error_code"], "unexpected_dirty_files")
+        self.assertTrue(temp_wt.exists())
+
+        # Remove stray file, seal snapshot, and finish cleanly -> commits strictly core.py and removes temp worktree
+        (temp_wt / "stray.txt").unlink()
+        snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            reused["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-core.json"),
+        )
+        self.assertTrue(snap["can_finish"])
+        self.assertEqual(stat_mod.S_IMODE(os.stat(snap["snapshot_path"]).st_mode), 0o600)
+
+        # Bare legacy finish without --snapshot must be strictly rejected (fail-closed CLI)
+        run_cli(
             "finish",
             "--repo",
             str(self.repo),
@@ -176,21 +221,13 @@ class CodeSyncTestCase(unittest.TestCase):
             "core.py",
             "--message",
             "fix: port core",
-            expect_rc=1,
+            expect_rc=2,
         )
-        self.assertEqual(refused["error_code"], "unexpected_dirty_files")
-        self.assertTrue(temp_wt.exists())
 
-        # Remove stray file and finish cleanly -> commits strictly core.py and removes temp worktree
-        (temp_wt / "stray.txt").unlink()
         fin = run_cli(
             "finish",
-            "--repo",
-            str(self.repo),
-            "--worktree",
-            str(temp_wt),
-            "--files",
-            "core.py",
+            "--snapshot",
+            snap["snapshot_path"],
             "--message",
             "fix: port core",
         )
@@ -275,17 +312,19 @@ class CodeSyncTestCase(unittest.TestCase):
         self.assertTrue(pathlib.Path(p_ro["landing_path"]).is_dir())
         git(self.repo, "worktree", "remove", p_ro["landing_path"])
 
-        # finish must refuse primary/unmanaged worktree
+        # snapshot must refuse primary/unmanaged worktree
         prot = run_cli(
-            "finish",
+            "snapshot",
             "--repo",
             str(self.repo),
             "--worktree",
             str(self.repo),
+            "--target",
+            "main",
+            "--base-sha",
+            ok_div["base_sha"],
             "--files",
             "core.py",
-            "--message",
-            "bad",
             expect_rc=1,
         )
         self.assertEqual(prot["error_code"], "protected_worktree")
@@ -318,31 +357,44 @@ class CodeSyncTestCase(unittest.TestCase):
 
         # Stray file inside the same new directory must be caught by exact relative path
         refused = run_cli(
-            "finish",
+            "snapshot",
             "--repo",
             str(self.repo),
             "--worktree",
             str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
             "--files",
             "newpkg/sub/mod.py",
-            "--message",
-            "feat: add nested mod",
             expect_rc=1,
         )
         self.assertEqual(refused["error_code"], "unexpected_dirty_files")
         self.assertEqual(refused["details"]["unexpected_files"], ["newpkg/sub/stray.py"])
         self.assertTrue(temp_wt.exists())
 
-        # Once stray is removed, committing the nested new-directory file succeeds cleanly
+        # Once stray is removed, snapshotting & committing the nested new-directory file succeeds cleanly
         stray_file.unlink()
-        fin = run_cli(
-            "finish",
+        snap = run_cli(
+            "snapshot",
             "--repo",
             str(self.repo),
             "--worktree",
             str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
             "--files",
             "newpkg/sub/mod.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-nested.json"),
+        )
+        fin = run_cli(
+            "finish",
+            "--snapshot",
+            snap["snapshot_path"],
             "--message",
             "feat: add nested mod",
         )
@@ -362,15 +414,17 @@ class CodeSyncTestCase(unittest.TestCase):
 
         # Listing only the old path must refuse the unlisted new destination
         miss_dst = run_cli(
-            "finish",
+            "snapshot",
             "--repo",
             str(self.repo),
             "--worktree",
             str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
             "--files",
             "core.py",
-            "--message",
-            "refactor: rename core",
             expect_rc=1,
         )
         self.assertEqual(miss_dst["error_code"], "unexpected_dirty_files")
@@ -378,29 +432,42 @@ class CodeSyncTestCase(unittest.TestCase):
 
         # Listing only the new path must refuse the unlisted deleted source
         miss_src = run_cli(
-            "finish",
+            "snapshot",
             "--repo",
             str(self.repo),
             "--worktree",
             str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
             "--files",
             "pkg/core_v2.py",
-            "--message",
-            "refactor: rename core",
             expect_rc=1,
         )
         self.assertEqual(miss_src["error_code"], "unexpected_dirty_files")
         self.assertEqual(miss_src["details"]["unexpected_files"], ["core.py"])
 
         # Listing both old and new paths commits the rename + edit and removes temp worktree
-        fin = run_cli(
-            "finish",
+        snap = run_cli(
+            "snapshot",
             "--repo",
             str(self.repo),
             "--worktree",
             str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
             "--files",
             "core.py,pkg/core_v2.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-rename.json"),
+        )
+        fin = run_cli(
+            "finish",
+            "--snapshot",
+            snap["snapshot_path"],
             "--message",
             "refactor: move core into pkg",
         )
@@ -412,14 +479,25 @@ class CodeSyncTestCase(unittest.TestCase):
         prep2 = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
         temp_wt2 = pathlib.Path(prep2["landing_path"])
         git(temp_wt2, "rm", "pkg/core_v2.py")
-        fin2 = run_cli(
-            "finish",
+        snap2 = run_cli(
+            "snapshot",
             "--repo",
             str(self.repo),
             "--worktree",
             str(temp_wt2),
+            "--target",
+            "main",
+            "--base-sha",
+            prep2["base_sha"],
             "--files",
             "pkg/core_v2.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-del.json"),
+        )
+        fin2 = run_cli(
+            "finish",
+            "--snapshot",
+            snap2["snapshot_path"],
             "--message",
             "refactor: remove core_v2",
         )
@@ -454,14 +532,210 @@ class CodeSyncTestCase(unittest.TestCase):
         self.assertIn("reused_at", after_data)
         self.assertEqual(git(temp_wt, "status", "--porcelain").stdout.strip(), "")
 
-        # Unmarked legacy sibling *-sync-* worktree stays unmarked when reused
+        # Unmarked legacy sibling *-sync-* worktree stays unmarked when reused and can still snapshot/finish
         marker_file.unlink()
         reused_legacy = run_cli("prepare", "--repo", str(self.repo), "--target", "main", "--reuse-temp-worktree")
         self.assertTrue(reused_legacy["reused_temp_worktree"])
         self.assertFalse(reused_legacy["sync_marker_present"])
         self.assertFalse(marker_file.exists())
 
-        git(self.repo, "worktree", "remove", str(temp_wt))
+        (temp_wt / "core.py").write_text("def run():\n    return 7\n", encoding="utf-8")
+        legacy_snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            reused_legacy["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-legacy.json"),
+        )
+        self.assertFalse(legacy_snap["marker_present"])
+        fin_legacy = run_cli("finish", "--snapshot", legacy_snap["snapshot_path"], "--message", "fix: legacy port")
+        self.assertEqual(fin_legacy["branch"], "main")
+        self.assertFalse(temp_wt.exists())
+
+    def test_finish_rejects_unique_ignored_files_before_commit_but_allows_caches_and_identical_copies(self) -> None:
+        commit_file(
+            self.repo,
+            ".gitignore",
+            ".env\n.env.*\n__pycache__/\n.pytest_cache/\n.DS_Store\nignored_bulk/\n",
+            "chore: add gitignore",
+        )
+        # Keep a shared .env in primary worktree
+        (self.repo / ".env").write_text("SHARED=1\n", encoding="utf-8")
+        git(self.repo, "checkout", "-b", "feat/ignored-guard")
+        main_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        (temp_wt / "core.py").write_text("def run():\n    return 10\n", encoding="utf-8")
+
+        # 1. Unique .env.local in temp worktree -> snapshot surfaces it (can_finish=False) and finish refuses BEFORE commit
+        (temp_wt / ".env.local").write_text("LOCAL_SECRET=keep\n", encoding="utf-8")
+        snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-ignored.json"),
+        )
+        self.assertFalse(snap["can_finish"])
+        self.assertEqual(snap["unique_ignored_files"], [".env.local"])
+
+        refused = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: guarded", expect_rc=1)
+        self.assertEqual(refused["error_code"], "unique_ignored_files")
+        self.assertEqual(refused["details"]["unique_ignored_files"], [".env.local"])
+        self.assertTrue(temp_wt.exists())
+        self.assertEqual((temp_wt / ".env.local").read_text(encoding="utf-8"), "LOCAL_SECRET=keep\n")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+
+        # 2. Removing .env.local, adding regenerable caches + identical .env copy + >500-file ignored bulk -> unverifiable refused
+        (temp_wt / ".env.local").unlink()
+        (temp_wt / ".env").write_text("SHARED=1\n", encoding="utf-8")
+        (temp_wt / "__pycache__").mkdir()
+        (temp_wt / "__pycache__" / "core.cpython-312.pyc").write_bytes(b"\x00pyc")
+        (temp_wt / ".pytest_cache").mkdir()
+        (temp_wt / ".pytest_cache" / "README.md").write_text("cache\n", encoding="utf-8")
+        (temp_wt / ".DS_Store").write_bytes(b"ds")
+
+        bulk_dir = temp_wt / "ignored_bulk"
+        bulk_dir.mkdir()
+        for idx in range(505):
+            (bulk_dir / f"f-{idx}.txt").write_text("x", encoding="utf-8")
+        refused_unv = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: bulk", expect_rc=1)
+        self.assertEqual(refused_unv["error_code"], "unverifiable_ignored_files")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+
+        # 3. Once bulk dir is removed, caches + identical .env are allowed and finish commits cleanly
+        import shutil as shutil_mod
+
+        shutil_mod.rmtree(bulk_dir)
+        fin = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: guarded ok")
+        self.assertEqual(fin["branch"], "main")
+        self.assertFalse(temp_wt.exists())
+        self.assertEqual(git(self.repo, "show", "main:core.py").stdout, "def run():\n    return 10\n")
+
+    def test_finish_rejects_content_index_branch_head_marker_drift_and_prunes_stale_snapshots(self) -> None:
+        import stat as stat_mod
+
+        custom_tmp = self.tmp_root / "isolated-tmp"
+        custom_tmp.mkdir()
+        env_tmp = {"TMPDIR": str(custom_tmp)}
+
+        git(self.repo, "checkout", "-b", "feat/drift")
+        git(self.repo, "branch", "other-target", "main")
+        main_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+        other_before = git(self.repo, "rev-parse", "refs/heads/other-target").stdout.strip()
+
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        reviewed_body = "def run():\n    return 42\n"
+        (temp_wt / "core.py").write_text(reviewed_body, encoding="utf-8")
+
+        snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            env_extra=env_tmp,
+        )
+        snap_path = pathlib.Path(snap["snapshot_path"])
+        self.assertEqual(snap_path.parent, custom_tmp)
+        self.assertEqual(stat_mod.S_IMODE(os.stat(snap_path).st_mode), 0o600)
+
+        # Plant stale (>24h) and fresh snapshots and confirm next snapshot prunes only the stale one
+        prefix = snap_path.name.rsplit("-", 3)[0]
+        stale_snap = custom_tmp / f"{prefix}-20200101-000000-1.json"
+        fresh_snap = custom_tmp / f"{prefix}-20990101-000000-2.json"
+        stale_snap.write_text("{}", encoding="utf-8")
+        fresh_snap.write_text("{}", encoding="utf-8")
+        old_ts = time.time() - 48 * 3600
+        os.utime(str(stale_snap), (old_ts, old_ts))
+        run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            env_extra=env_tmp,
+        )
+        self.assertFalse(stale_snap.exists())
+        self.assertTrue(fresh_snap.exists())
+
+        # 1. Same-file parallel edit (git status path unchanged) -> content_drifted
+        (temp_wt / "core.py").write_text(reviewed_body + "# sneaky parallel edit\n", encoding="utf-8")
+        err_content = run_cli("finish", "--snapshot", str(snap_path), "--message", "fix: core", expect_rc=1)
+        self.assertEqual(err_content["error_code"], "content_drifted")
+        self.assertEqual(err_content["details"]["drifted_files"], ["core.py"])
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+
+        # 2. Index-only staging drift (same bytes staged when snapshot saw unstaged M) -> content_drifted
+        (temp_wt / "core.py").write_text(reviewed_body, encoding="utf-8")
+        git(temp_wt, "add", "core.py")
+        err_idx = run_cli("finish", "--snapshot", str(snap_path), "--message", "fix: core", expect_rc=1)
+        self.assertEqual(err_idx["error_code"], "content_drifted")
+        self.assertTrue(err_idx["details"]["index_drifted"])
+        git(temp_wt, "reset", "HEAD", "--", "core.py")
+
+        # 3. Branch switched inside temp worktree -> branch_drifted (commits to NEITHER branch)
+        git(temp_wt, "checkout", "other-target")
+        err_branch = run_cli("finish", "--snapshot", str(snap_path), "--message", "fix: core", expect_rc=1)
+        self.assertEqual(err_branch["error_code"], "branch_drifted")
+        self.assertEqual(err_branch["details"]["actual_branch"], "other-target")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/other-target").stdout.strip(), other_before)
+        git(temp_wt, "checkout", "main")
+
+        # 4. HEAD moved inside temp worktree -> head_drifted
+        commit_file(temp_wt, "parallel.txt", "p\n", "chore: parallel commit")
+        (temp_wt / "core.py").write_text(reviewed_body, encoding="utf-8")
+        err_head = run_cli("finish", "--snapshot", str(snap_path), "--message", "fix: core", expect_rc=1)
+        self.assertEqual(err_head["error_code"], "head_drifted")
+        git(temp_wt, "reset", "--hard", main_before)
+        (temp_wt / "core.py").write_text(reviewed_body, encoding="utf-8")
+
+        # 5. Marker tampered / deleted -> marker_drifted
+        wt_gd_raw = git(temp_wt, "rev-parse", "--git-dir").stdout.strip()
+        wt_gd = pathlib.Path(wt_gd_raw) if os.path.isabs(wt_gd_raw) else (temp_wt / wt_gd_raw).resolve()
+        marker_file = wt_gd / "ainward-code-sync.json"
+        saved_marker = marker_file.read_text(encoding="utf-8")
+        marker_file.unlink()
+        err_marker = run_cli("finish", "--snapshot", str(snap_path), "--message", "fix: core", expect_rc=1)
+        self.assertEqual(err_marker["error_code"], "marker_drifted")
+        marker_file.write_text(saved_marker, encoding="utf-8")
+
+        # 6. Once exact reviewed state is restored, finish succeeds cleanly using the original snapshot
+        fin = run_cli("finish", "--snapshot", str(snap_path), "--message", "fix: reviewed core")
+        self.assertEqual(fin["branch"], "main")
+        self.assertFalse(temp_wt.exists())
+        self.assertEqual(git(self.repo, "show", "main:core.py").stdout, reviewed_body)
 
 
 if __name__ == "__main__":

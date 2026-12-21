@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 脚本驱动的语义化跨分支移植流（`v3.1.1`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）与白名单校验提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
+> 脚本驱动的语义化跨分支移植流（`v3.2.0`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）、确认/审查前 `0600` 状态快照锁定与防漂移/防误删忽略文件提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
 
 ## 快速触发
 
@@ -22,10 +22,10 @@ flowchart LR
     C -- "真冲突 / 分歧" --> D["单步拍板卡"]
     C -- "无冲突直通" --> E["4. code_sync.py prepare + 按目标架构适配 + 验证"]
     D --> E
-    E --> F["5. 精简结果交付（+ 可选 code_sync.py finish）"]
+    E --> F["5. code_sync.py snapshot + 精简交付（+ 可选 /agent-review 与 finish --snapshot）"]
 ```
 
-- **确定性 Git 外壳 + AI 语义移植**：[`scripts/code_sync.py`](scripts/code_sync.py)（零第三方依赖，需 `git` + `python3`）分别承担 `sense`（全程 `--no-optional-locks`，不污染并行 worktree `.git/index` 修改时间）、`prepare`（安全 `merge --ff-only`/`git fetch .` 快进、保护已挂载脏 worktree、拦截残留同名临时目录并支持用户确认后 `--reuse-temp-worktree` 复用、在私有 gitdir 写入 `ainward-code-sync.json` 供 `repo-clean` 识别、绝不擅自 `git stash`）与 `finish`（仅提交声明的白名单文件并无 `--force` 移除临时 worktree）。
+- **确定性 Git 外壳 + AI 语义移植**：[`scripts/code_sync.py`](scripts/code_sync.py)（零第三方依赖，需 `git` + `python3`）分别承担 `sense`（全程 `--no-optional-locks`，不污染并行 worktree `.git/index` 修改时间）、`prepare`（安全 `merge --ff-only`/`git fetch .` 快进、保护已挂载脏 worktree、拦截残留同名临时目录并支持用户确认后 `--reuse-temp-worktree` 复用、在私有 gitdir 写入 `ainward-code-sync.json` 供 `repo-clean` 识别、绝不擅自 `git stash`）、`snapshot`（在用户确认或派发 `/agent-review` 前将目标分支、`base_sha`、marker 哈希、白名单文件与暂存区 SHA-256 指纹及唯一忽略文件状态封存至 OS 临时 `0600` 快照）与 `finish --snapshot`（提交前实时复核分支、HEAD、marker、文件与暂存区指纹并拦截唯一/不可校验的非缓存忽略文件，任何漂移立即停止，通过后才提交并无 `--force` 移除临时 worktree）。
 - **双向并行硬隔离**：同步“本次对话的改动”时仅提取本会话真实修改/提交（零编辑时主动提醒确认，绝不静默扫 `target..source` 兜底）；目标端仅读相关文件的最新快照与直接调用方，不泛扫并行提交历史，不碰无关脏文件。
 - **精炼透明交付**：随改动规模自适应输出篇幅，附可点击短文件名定位与真实测试状态（临时目录缺依赖跳测时如实说明并给出复跑命令；涉及复杂语义重写或跳测时，收尾确认卡直接提供提交前对隔离临时目录运行 [`/agent-review`](../agent-review/README.zh-CN.md) 的选项）。
 
@@ -52,10 +52,12 @@ flowchart LR
 ## 安装
 
 ```bash
-# 方式一：通过 npx skills 全局安装本技能
-npx skills add lastxuanain/ainward-skills --skill code-sync -g
-
-# 方式二：克隆仓库后通过 link.sh 软链接本技能（详见根目录 README）
+# 方式一（推荐）：克隆仓库后通过 scripts/link.sh 软链接本技能
 git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --skills code-sync
+
+# 方式三（零克隆仅装技能）：通过 npx skills 全局安装本技能
+npx skills add lastxuanain/ainward-skills --skill code-sync -g
 ```
+
+**方式二（原生插件安装，覆盖 Claude Code / Antigravity / Codex）**详见[主仓库文档](../../README.zh-CN.md#快速安装)。
