@@ -737,6 +737,233 @@ class CodeSyncTestCase(unittest.TestCase):
         self.assertFalse(temp_wt.exists())
         self.assertEqual(git(self.repo, "show", "main:core.py").stdout, reviewed_body)
 
+    def test_prepare_ff_refuses_to_overwrite_unique_ignored_file(self) -> None:
+        commit_file(self.repo, ".gitignore", ".env.local\n", "chore: ignore env.local")
+        git(self.repo, "push", "origin", "main")
+        local_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+
+        # Mounted main worktree has a unique ignored .env.local
+        (self.repo / ".env.local").write_text("SECRET=local-unique\n", encoding="utf-8")
+
+        # Upstream force-tracks .env.local on origin/main
+        pusher = self.tmp_root / "pusher-env-collision"
+        git(self.tmp_root, "clone", str(self.remote), str(pusher))
+        (pusher / ".env.local").write_text("SECRET=upstream-template\n", encoding="utf-8")
+        git(pusher, "add", "-f", ".env.local")
+        git(pusher, "commit", "-m", "chore: track env.local upstream")
+        git(pusher, "push", "origin", "main")
+        git(self.repo, "fetch", "origin")
+
+        err = run_cli("prepare", "--repo", str(self.repo), "--target", "main", expect_rc=1)
+        self.assertEqual(err["error_code"], "ff_ignored_conflict")
+        self.assertIn(".env.local", err["details"]["conflicting_paths"])
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), local_before)
+        self.assertEqual((self.repo / ".env.local").read_text(encoding="utf-8"), "SECRET=local-unique\n")
+
+    def test_index_special_flags_blocked_across_prepare_snapshot_and_finish(self) -> None:
+        # 1. Mounted target worktree with --skip-worktree behind origin/main -> prepare must NOT auto fast-forward
+        git(self.repo, "update-index", "--skip-worktree", "core.py")
+        (self.repo / "core.py").write_text("def run():\n    return 777\n", encoding="utf-8")
+        self._advance_origin_main("remote_other.py", "X = 1\n", "feat: remote advance")
+        local_main = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+
+        sensed = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        self.assertEqual(sensed["target"]["mounted_worktree_index_flags"][0]["path"], "core.py")
+        self.assertEqual(sensed["target"]["mounted_worktree_index_flags"][0]["flags"], ["skip-worktree"])
+        self.assertEqual(sensed["target"]["mounted_worktree_index_flags"][0]["disk_state"], "modified")
+        self.assertEqual(sensed["target"]["lagging_dirty_worktree_commits"], 1)
+
+        prep_mounted = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        self.assertFalse(prep_mounted["fast_forwarded"])
+        self.assertEqual(prep_mounted["base_sha"], local_main)
+        self.assertEqual(prep_mounted["target_index_special_flags"][0]["path"], "core.py")
+        self.assertEqual((self.repo / "core.py").read_text(encoding="utf-8"), "def run():\n    return 777\n")
+
+        # Clean up mounted repo flag and move to a feature branch so prepare creates a temp worktree for main
+        git(self.repo, "update-index", "--no-skip-worktree", "core.py")
+        git(self.repo, "checkout", "--", "core.py")
+        git(self.repo, "checkout", "-b", "feat/flag-test")
+
+        # 2. Temp worktree with --assume-unchanged / --skip-worktree -> snapshot can_finish=False, finish refuses!
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        main_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
+        (temp_wt / "core.py").write_text("def run():\n    return 2\n", encoding="utf-8")
+        git(temp_wt, "update-index", "--assume-unchanged", "remote_other.py")
+        (temp_wt / "remote_other.py").write_text("X = 999  # hidden edit\n", encoding="utf-8")
+
+        snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-flags.json"),
+        )
+        self.assertFalse(snap["can_finish"])
+        self.assertEqual(snap["index_special_flags"][0]["path"], "remote_other.py")
+        self.assertEqual(snap["index_special_flags"][0]["flags"], ["assume-unchanged"])
+        self.assertEqual(snap["index_special_flags"][0]["disk_state"], "modified")
+
+        err = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: core", expect_rc=1)
+        self.assertEqual(err["error_code"], "index_special_flags")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+        self.assertTrue(temp_wt.exists())
+        self.assertEqual((temp_wt / "remote_other.py").read_text(encoding="utf-8"), "X = 999  # hidden edit\n")
+
+        # Once flag is cleared and edit reverted, finish succeeds cleanly
+        git(temp_wt, "update-index", "--no-assume-unchanged", "remote_other.py")
+        git(temp_wt, "checkout", "--", "remote_other.py")
+        fin = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: core clean")
+        self.assertEqual(fin["committed_files"], ["core.py"])
+        self.assertFalse(temp_wt.exists())
+
+    def test_finish_verifies_hook_side_effects_and_preserves_unrelated_prunable_worktree(self) -> None:
+        import shutil as shutil_mod
+
+        commit_file(self.repo, ".gitignore", ".env.local\n", "chore: gitignore")
+        git(self.repo, "push", "origin", "main")
+        git(self.repo, "checkout", "-b", "feat/hooks")
+
+        # Plant an unrelated prunable worktree that code-sync MUST NEVER prune!
+        unrelated_prunable = self.tmp_root / "wt-unrelated-prunable"
+        git(self.repo, "worktree", "add", "--detach", str(unrelated_prunable), "main")
+        shutil_mod.rmtree(unrelated_prunable)
+
+        hooks_dir = self.tmp_root / "custom-hooks"
+        hooks_dir.mkdir()
+        git(self.repo, "config", "core.hooksPath", str(hooks_dir))
+
+        def write_hook(name: str, body: str) -> pathlib.Path:
+            p = hooks_dir / name
+            p.write_text("#!/bin/sh\nset -e\n" + body + "\n", encoding="utf-8")
+            p.chmod(0o755)
+            return p
+
+        def clear_hooks() -> None:
+            for hp in hooks_dir.iterdir():
+                hp.unlink()
+
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        base_sha = prep["base_sha"]
+
+        # Case A: pre-commit hook stages an unreviewed file outside allowlist -> commit_scope_mismatch, worktree preserved
+        (temp_wt / "core.py").write_text("def run():\n    return 11\n", encoding="utf-8")
+        snap_a = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-hook-a.json"),
+        )
+        write_hook("pre-commit", 'echo "sneaky = 1" > extra_hook.py\ngit add extra_hook.py')
+        err_a = run_cli("finish", "--snapshot", snap_a["snapshot_path"], "--message", "fix: hook a", expect_rc=1)
+        self.assertEqual(err_a["error_code"], "commit_scope_mismatch")
+        self.assertIn("extra_hook.py", err_a["details"]["committed_files"])
+        self.assertEqual(err_a["details"]["unexpected_committed_files"], ["extra_hook.py"])
+        self.assertIn("reset --soft", err_a["details"]["recovery_command"])
+        self.assertTrue(temp_wt.exists())
+        # No auto-reset: commit stayed so user can inspect/undo explicitly
+        self.assertEqual(git(temp_wt, "rev-parse", "HEAD").stdout.strip(), err_a["details"]["commit_sha"])
+
+        # Reset manually back to base_sha for Case B
+        clear_hooks()
+        git(temp_wt, "reset", "--hard", base_sha)
+
+        # Case B: pre-commit hook rewrites an allowlisted file -> commit_tree_drifted, worktree preserved
+        (temp_wt / "core.py").write_text("def run():\n    return 12\n", encoding="utf-8")
+        snap_b = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-hook-b.json"),
+        )
+        write_hook("pre-commit", 'printf "def run():\\n    return 999\\n" > core.py\ngit add core.py')
+        err_b = run_cli("finish", "--snapshot", snap_b["snapshot_path"], "--message", "fix: hook b", expect_rc=1)
+        self.assertEqual(err_b["error_code"], "commit_tree_drifted")
+        self.assertEqual(err_b["details"]["tree_drifted_files"], ["core.py"])
+        self.assertEqual(err_b["details"]["committed_files"], ["core.py"])
+        self.assertTrue(temp_wt.exists())
+
+        # Reset manually back to base_sha for Case C
+        clear_hooks()
+        git(temp_wt, "reset", "--hard", base_sha)
+
+        # Case C: post-commit hook writes a unique .env.local -> post_commit_unique_ignored_files, worktree & .env.local preserved!
+        (temp_wt / "core.py").write_text("def run():\n    return 13\n", encoding="utf-8")
+        snap_c = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-hook-c.json"),
+        )
+        write_hook("post-commit", 'echo "GENERATED_SECRET=keep-me" > .env.local')
+        err_c = run_cli("finish", "--snapshot", snap_c["snapshot_path"], "--message", "fix: hook c", expect_rc=1)
+        self.assertEqual(err_c["error_code"], "post_commit_unique_ignored_files")
+        self.assertEqual(err_c["details"]["unique_ignored_files"], [".env.local"])
+        self.assertEqual(err_c["details"]["committed_files"], ["core.py"])
+        self.assertTrue(temp_wt.exists())
+        self.assertEqual((temp_wt / ".env.local").read_text(encoding="utf-8"), "GENERATED_SECRET=keep-me\n")
+
+        # Reset back to base_sha, remove .env.local and hooks -> Case D clean finish preserves unrelated prunable worktree!
+        clear_hooks()
+        (temp_wt / ".env.local").unlink()
+        git(temp_wt, "reset", "--hard", base_sha)
+        (temp_wt / "core.py").write_text("def run():\n    return 14\n", encoding="utf-8")
+        snap_d = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-hook-d.json"),
+        )
+        fin = run_cli("finish", "--snapshot", snap_d["snapshot_path"], "--message", "fix: clean finish")
+        self.assertEqual(fin["committed_files"], ["core.py"])
+        self.assertFalse(temp_wt.exists())
+        self.assertIn("wt-unrelated-prunable", git(self.repo, "worktree", "list", "--porcelain").stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

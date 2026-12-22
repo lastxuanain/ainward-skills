@@ -429,6 +429,162 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertEqual(err["error_code"], "marker_drifted")
         self.assertTrue(temp_wt.exists())
 
+    def test_semantic_port_python_indentation_bug_stays_yellow_in_repo_clean(self) -> None:
+        """Reproduces VIP discount indentation regression where `git cherry` reports patch equivalence."""
+        base_code = "def calc_price(base, is_vip):\n    total = base\n    return total\n"
+        commit_file(self.repo, "pricing.py", base_code, "feat: init pricing", seconds_ago=7200)
+
+        # Source branch: VIP gets -3 (normal=10, VIP=7)
+        git(self.repo, "checkout", "-b", "feat/vip-discount")
+        source_code = (
+            "def calc_price(base, is_vip):\n"
+            "    total = base\n"
+            "    if is_vip:\n"
+            "        total -= 1\n"
+            "        total -= 2\n"
+            "    return total\n"
+        )
+        commit_file(self.repo, "pricing.py", source_code, "feat: add vip discount", seconds_ago=3600)
+        # Backdate branch reflog so idle_seconds is satisfied
+        branch_reflog = self.repo / ".git" / "logs" / "refs" / "heads" / "feat" / "vip-discount"
+        if branch_reflog.exists():
+            backdate_path(branch_reflog, 3600)
+
+        # Port onto main via code-sync with a 1-line Python indentation bug (normal=8, VIP=7!)
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        buggy_port_code = (
+            "def calc_price(base, is_vip):\n"
+            "    total = base\n"
+            "    if is_vip:\n"
+            "        total -= 1\n"
+            "    total -= 2\n"
+            "    return total\n"
+        )
+        (temp_wt / "pricing.py").write_text(buggy_port_code, encoding="utf-8")
+
+        snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "pricing.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-vip-port.json"),
+        )
+        run_script(CODE_SYNC_SCRIPT, "finish", "--snapshot", snap["snapshot_path"], "--message", "feat: port vip discount")
+
+        # Confirm real behavioral divergence (source: normal=10, vip=7 vs main: normal=8, vip=7)
+        ns_src: Dict[str, Any] = {}
+        ns_dst: Dict[str, Any] = {}
+        exec(source_code, ns_src)
+        exec(git(self.repo, "show", "main:pricing.py").stdout, ns_dst)
+        self.assertEqual((ns_src["calc_price"](10, False), ns_src["calc_price"](10, True)), (10, 7))
+        self.assertEqual((ns_dst["calc_price"](10, False), ns_dst["calc_price"](10, True)), (8, 7))
+
+        # Confirm Git's whitespace-insensitive `git cherry` DOES report patch equivalence ("-")!
+        cherry_out = git(self.repo, "cherry", "main", "feat/vip-discount").stdout.strip()
+        self.assertTrue(cherry_out.startswith("- "), msg=f"Expected git cherry '-' match, got: {cherry_out!r}")
+
+        # Switch back to main so feat/vip-discount is scanned by repo-clean (must be YELLOW, never GREEN!)
+        git(self.repo, "checkout", "main")
+        rc_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-vip-scan.json"),
+        )
+        it_branch = next(
+            it for it in rc_scan["items"] if it["category"] == "branch" and it["name"] == "feat/vip-discount"
+        )
+        self.assertEqual(it_branch["zone"], "yellow")
+        self.assertTrue(it_branch["details"]["cherry_equivalent"])
+        self.assertIn("patch_equivalent_cherry", it_branch["reasons"])
+        self.assertIn("unmerged_commits", it_branch["reasons"])
+        self.assertTrue(it_branch["preview"]["commits_ahead"])
+        self.assertIn("pricing.py", it_branch["preview"]["diff_stat"])
+
+    def test_index_special_flags_parity_between_code_sync_and_repo_clean(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/flag-parity")
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        (temp_wt / "core.py").write_text("def compute(x):\n    return x + 10\n", encoding="utf-8")
+
+        # Hide local edits behind skip-worktree on .gitignore in the shared temp worktree
+        git(temp_wt, "update-index", "--skip-worktree", ".gitignore")
+        (temp_wt / ".gitignore").write_text("# local hidden skip-worktree edit\n", encoding="utf-8")
+        backdate_worktree_admin(temp_wt, 3600)
+
+        cs_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-flag-parity.json"),
+        )
+        rc_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-flag-parity.json"),
+        )
+        rc_wt = next(it for it in rc_scan["items"] if it["category"] == "worktree" and it["path"] == str(temp_wt))
+
+        # Both tools report identical index_special_flags metadata and refuse deletion
+        self.assertFalse(cs_snap["can_finish"])
+        self.assertEqual(cs_snap["index_special_flags"], rc_wt["details"]["index_special_flags"])
+        self.assertEqual(rc_wt["zone"], "yellow")
+        self.assertIn("index_special_flags", rc_wt["reasons"])
+
+        cs_err = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            cs_snap["snapshot_path"],
+            "--message",
+            "feat: blocked",
+            expect_rc=1,
+        )
+        self.assertEqual(cs_err["error_code"], "index_special_flags")
+
+        rc_clean = run_script(
+            REPO_CLEAN_SCRIPT,
+            "clean",
+            "--snapshot",
+            rc_scan["snapshot_path"],
+            "--ids",
+            str(rc_wt["id"]),
+        )
+        self.assertEqual(rc_clean["summary"]["cleaned"], 0)
+        self.assertEqual(rc_clean["summary"]["skipped"], 1)
+        self.assertIn("skip-worktree/assume-unchanged", rc_clean["skipped"][0]["reason"])
+        self.assertTrue(temp_wt.is_dir())
+        self.assertEqual((temp_wt / ".gitignore").read_text(encoding="utf-8"), "# local hidden skip-worktree edit\n")
+
 
 if __name__ == "__main__":
     unittest.main()

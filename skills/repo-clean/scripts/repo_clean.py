@@ -153,6 +153,7 @@ def run_git(
     check: bool = False,
     binary: bool = False,
     no_optional_locks: bool = True,
+    input_bytes: Optional[bytes] = None,
 ) -> subprocess.CompletedProcess:
     cmd = ["git"]
     if no_optional_locks:
@@ -160,6 +161,7 @@ def run_git(
     cmd.extend(["-C", repo, *args])
     proc = subprocess.run(
         cmd,
+        input=input_bytes,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=not binary,
@@ -789,10 +791,8 @@ def inspect_branch(
     if not is_untouched:
         if merged:
             green_reason = "merged_into_base"
-        elif upstream_gone and ahead_count == 0:
+        elif base_sha and upstream_gone and ahead_count == 0:
             green_reason = "upstream_gone_0_ahead"
-        elif cherry_equivalent:
-            green_reason = "patch_equivalent_cherry"
 
     qualifies_green = idle and (green_reason is not None)
     reasons: List[str] = []
@@ -806,6 +806,8 @@ def inspect_branch(
             for sig in missing_signals:
                 reasons.append(f"missing_signal:{sig}")
         if not is_untouched and green_reason is None:
+            if cherry_equivalent:
+                reasons.append("patch_equivalent_cherry")
             reasons.append("unmerged_commits")
 
     preview: Dict[str, Any] = {}
@@ -878,6 +880,117 @@ def detect_worktree_remove_blockers(wt_path: str) -> List[str]:
                     sub_path = parts[1] if len(parts) >= 2 else line.strip()
                     blockers.append(f"initialized_submodule:{sub_path}")
     return blockers
+
+
+def detect_index_special_flags(wt_path: str) -> List[Dict[str, Any]]:
+    """Detect skip-worktree and assume-unchanged index entries (excluding unmaterialized sparse-checkout entries)."""
+    proc = run_git(wt_path, ["ls-files", "-v", "-z"], check=True, binary=True)
+    sparse_proc = run_git(wt_path, ["config", "--bool", "--get", "core.sparseCheckout"])
+    sparse_enabled = sparse_proc.returncode == 0 and sparse_proc.stdout.strip().lower() == "true"
+
+    flagged: List[Tuple[str, List[str]]] = []
+    seen_paths: Set[str] = set()
+    for raw in proc.stdout.split(b"\x00"):
+        if not raw or len(raw) < 3:
+            continue
+        tag = chr(raw[0])
+        if raw[1:2] != b" ":
+            continue
+        is_skip_worktree = tag in ("S", "s")
+        is_assume_unchanged = tag.islower()
+        if not is_skip_worktree and not is_assume_unchanged:
+            continue
+        rel = normalize_relpath(raw[2:].decode("utf-8", "surrogateescape"))
+        if not rel or rel in seen_paths:
+            continue
+        abs_p = os.path.join(wt_path, rel)
+        if is_skip_worktree and not is_assume_unchanged and sparse_enabled and not os.path.lexists(abs_p):
+            # Standard unmaterialized sparse-checkout path outside the sparse cone.
+            continue
+        seen_paths.add(rel)
+        flags: List[str] = []
+        if is_skip_worktree:
+            flags.append("skip-worktree")
+        if is_assume_unchanged:
+            flags.append("assume-unchanged")
+        flagged.append((rel, flags))
+
+    if not flagged:
+        return []
+
+    index_meta: Dict[str, Tuple[str, str]] = {}
+    flagged_paths = [p for p, _ in flagged]
+    chunk_size = 200
+    for i in range(0, len(flagged_paths), chunk_size):
+        chunk = flagged_paths[i : i + chunk_size]
+        s_proc = run_git(wt_path, ["ls-files", "-s", "-z", "--", *chunk], binary=True)
+        if s_proc.returncode != 0:
+            continue
+        for entry in s_proc.stdout.split(b"\x00"):
+            if not entry:
+                continue
+            tab_idx = entry.find(b"\t")
+            if tab_idx == -1:
+                continue
+            meta = entry[:tab_idx].decode("ascii", "replace").split()
+            rel_p = normalize_relpath(entry[tab_idx + 1 :].decode("utf-8", "surrogateescape"))
+            if len(meta) >= 3 and rel_p not in index_meta:
+                index_meta[rel_p] = (meta[0], meta[1])
+
+    results: List[Dict[str, Any]] = []
+    for rel, flags in sorted(flagged, key=lambda x: x[0]):
+        abs_p = os.path.join(wt_path, rel)
+        meta = index_meta.get(rel)
+        if not os.path.lexists(abs_p):
+            disk_state = "deleted"
+        elif meta is None:
+            disk_state = "unreadable"
+        else:
+            mode, expected_oid = meta
+            try:
+                st = os.lstat(abs_p)
+                if mode == "160000":
+                    disk_state = "submodule"
+                elif mode == "120000":
+                    if not os.path.islink(abs_p):
+                        disk_state = "type_mismatch"
+                    else:
+                        link_target = os.fsencode(os.readlink(abs_p))
+                        h_proc = run_git(wt_path, ["hash-object", "--stdin"], binary=True, input_bytes=link_target)
+                        if h_proc.returncode != 0:
+                            disk_state = "unreadable"
+                        else:
+                            actual_oid = h_proc.stdout.decode("ascii", "replace").strip()
+                            disk_state = "identical" if actual_oid == expected_oid else "modified"
+                elif mode in ("100644", "100755"):
+                    if os.path.islink(abs_p) or not os.path.isfile(abs_p):
+                        disk_state = "type_mismatch"
+                    else:
+                        exec_matches = (mode == "100755") == bool(st.st_mode & 0o111)
+                        if not exec_matches:
+                            disk_state = "modified"
+                        else:
+                            h_proc = run_git(wt_path, ["hash-object", "--", abs_p])
+                            if h_proc.returncode != 0:
+                                disk_state = "unreadable"
+                            else:
+                                actual_oid = h_proc.stdout.strip()
+                                disk_state = "identical" if actual_oid == expected_oid else "modified"
+                else:
+                    disk_state = "unreadable"
+            except OSError:
+                disk_state = "unreadable"
+        results.append({"path": rel, "flags": flags, "disk_state": disk_state})
+    return results
+
+
+def format_index_special_flags(entries: Sequence[Dict[str, Any]]) -> str:
+    parts: List[str] = []
+    for item in entries:
+        flags_txt = "+".join(item.get("flags", []))
+        state_txt = item.get("disk_state", "unknown")
+        parts.append(f"{item['path']} ({flags_txt}, {state_txt})")
+    return ", ".join(parts)
 
 
 def read_code_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[str, Any]]:
@@ -971,6 +1084,7 @@ def inspect_worktree_state(
             "unverifiable_reasons": [],
             "reasons": reasons,
             "remove_blockers": [],
+            "index_special_flags": [],
             "code_sync_carrier": False,
             "code_sync_marker_sha256": None,
             "code_sync_target_branch": None,
@@ -978,6 +1092,7 @@ def inspect_worktree_state(
         }
 
     remove_blockers = detect_worktree_remove_blockers(wt_path)
+    index_special_flags = detect_index_special_flags(wt_path)
     sync_marker = read_code_sync_marker(wt_path, ctx["git_common_dir"])
     is_code_sync_carrier = bool(
         sync_marker is not None
@@ -1044,7 +1159,14 @@ def inspect_worktree_state(
     has_unique_ignored = len(ignored_info["unique_ignored"]) > 0 or ignored_info["unverifiable_ignored"]
 
     reasons: List[str] = []
-    if not is_dirty and idle and not has_unique_ignored and not remove_blockers and (detached_at_base or mounted_branch_green or is_code_sync_carrier):
+    if (
+        not is_dirty
+        and idle
+        and not has_unique_ignored
+        and not remove_blockers
+        and not index_special_flags
+        and (detached_at_base or mounted_branch_green or is_code_sync_carrier)
+    ):
         zone = "green"
         if is_code_sync_carrier:
             reasons.append("stale_code_sync_worktree")
@@ -1060,6 +1182,8 @@ def inspect_worktree_state(
             reasons.append("stale_code_sync_worktree")
         if remove_blockers:
             reasons.append("contains_submodules")
+        if index_special_flags:
+            reasons.append("index_special_flags")
         if is_dirty:
             reasons.append("dirty_worktree")
         if not idle:
@@ -1079,6 +1203,8 @@ def inspect_worktree_state(
                 if b_info["is_untouched"]:
                     reasons.append("untouched_branch")
                 elif b_info["green_reason"] is None:
+                    if b_info["cherry_equivalent"]:
+                        reasons.append("patch_equivalent_cherry_branch")
                     reasons.append("unmerged_branch")
 
     preview: Dict[str, Any] = {}
@@ -1096,6 +1222,10 @@ def inspect_worktree_state(
             preview["unverifiable_reasons"] = ignored_info["unverifiable_reasons"]
         if remove_blockers:
             preview["remove_blockers"] = remove_blockers
+        if index_special_flags:
+            preview["index_special_flags"] = index_special_flags
+        if b_info is not None and b_info["cherry_equivalent"] and b_info["preview"]:
+            preview["branch_preview"] = b_info["preview"]
 
     return {
         "zone": zone,
@@ -1109,6 +1239,7 @@ def inspect_worktree_state(
         "unverifiable_ignored": ignored_info["unverifiable_ignored"],
         "unverifiable_reasons": ignored_info["unverifiable_reasons"],
         "remove_blockers": remove_blockers,
+        "index_special_flags": index_special_flags,
         "code_sync_carrier": is_code_sync_carrier,
         "code_sync_marker_sha256": sync_marker["sha256"] if (is_code_sync_carrier and sync_marker) else None,
         "code_sync_target_branch": sync_marker["target_branch"] if (is_code_sync_carrier and sync_marker) else None,
@@ -1715,6 +1846,7 @@ def build_scan_result(
                 "unique_ignored": state["unique_ignored"],
                 "unverifiable_ignored": state["unverifiable_ignored"],
                 "remove_blockers": state["remove_blockers"],
+                "index_special_flags": state["index_special_flags"],
                 "code_sync_marker_sha256": state["code_sync_marker_sha256"],
                 "code_sync_target_branch": state["code_sync_target_branch"],
             },
@@ -1728,6 +1860,8 @@ def build_scan_result(
                 "identical_ignored_paths": [x["path"] for x in state["identical_ignored"]],
                 "unique_ignored_paths": [x["path"] for x in state["unique_ignored"]],
                 "remove_blockers": state["remove_blockers"],
+                "index_special_flag_paths": [x["path"] for x in state["index_special_flags"]],
+                "index_special_flags": state["index_special_flags"],
             },
             "preview": state["preview"],
         }
@@ -2141,6 +2275,14 @@ def verify_worktree_live(
     if live_blockers:
         return False, f"refused: worktree contains initialized submodules ({', '.join(live_blockers)}); remove manually", None
 
+    live_index_flags = detect_index_special_flags(wt_path)
+    if live_index_flags:
+        return (
+            False,
+            f"refused: worktree has skip-worktree/assume-unchanged index flags ({format_index_special_flags(live_index_flags)}); clear flags or remove manually",
+            None,
+        )
+
     status_proc = run_git(
         wt_path,
         ["status", "--porcelain=v1", "-z", "--ignored=matching", "--untracked-files=all"],
@@ -2281,7 +2423,6 @@ def execute_clean(
     }
     protected_stash_oids: Set[str] = set()
     removed_worktree_paths: Set[str] = set()
-    need_worktree_prune = False
 
     # Phase 1: Worktrees
     for it in selected_worktrees:
@@ -2293,7 +2434,39 @@ def execute_clean(
         wt_path = fp["path"]
         try:
             if fp["prunable"]:
-                need_worktree_prune = True
+                if not dry_run:
+                    rm_proc = run_git(repo, ["worktree", "remove", fp["raw_path"]])
+                    if rm_proc.returncode != 0:
+                        failed.append(
+                            {
+                                "id": it["id"],
+                                "category": "worktree",
+                                "name": it["name"],
+                                "path": wt_path,
+                                "error": (
+                                    "targeted `git worktree remove` for prunable worktree failed "
+                                    "(not running global `worktree prune`; requires Git 2.31+): "
+                                    f"{rm_proc.stderr.strip()}"
+                                ),
+                            }
+                        )
+                        continue
+                    after_wts = parse_worktrees(repo)
+                    still_reg = any(
+                        w["path"] == wt_path or os.path.normpath(w["raw_path"]) == os.path.normpath(fp["raw_path"])
+                        for w in after_wts
+                    )
+                    if still_reg:
+                        failed.append(
+                            {
+                                "id": it["id"],
+                                "category": "worktree",
+                                "name": it["name"],
+                                "path": wt_path,
+                                "error": "prunable worktree registration is still present after targeted `git worktree remove`",
+                            }
+                        )
+                        continue
                 removed_worktree_paths.add(wt_path)
                 cleaned.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "size_bytes": it["size_bytes"], "action": "would_prune" if dry_run else "pruned"})
                 continue
@@ -2322,7 +2495,6 @@ def execute_clean(
                             dry_run=True,
                         )
                         recovery["trashed_files"].append(rec)
-                need_worktree_prune = True
                 removed_worktree_paths.add(wt_path)
                 cleaned.append(
                     {
@@ -2368,7 +2540,8 @@ def execute_clean(
                 backup_oid = oid_proc.stdout.strip()
                 protected_stash_oids.add(backup_oid)
 
-            # 1c. Remove worktree (never --force). On failure, discard newly written backups and roll back backup stash.
+            # 1c. Remove worktree cleanly without --force or global `worktree prune`.
+            # On failure, discard newly written backups and roll back backup stash.
             rm_proc = run_git(repo, ["worktree", "remove", wt_path])
             if rm_proc.returncode != 0:
                 cleanup_durable_backups(backup_created_files, backup_created_dirs)
@@ -2405,7 +2578,6 @@ def execute_clean(
                 continue
 
             # Worktree is now physically removed; record immediately so downstream phases and retained_yellow stay truthful.
-            need_worktree_prune = True
             removed_worktree_paths.add(wt_path)
 
             # 1d. Finalize recovery records; in auto mode try moving durable backup copies into OS Trash,
@@ -2443,9 +2615,6 @@ def execute_clean(
             )
         except Exception as exc:
             failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": str(exc)})
-
-    if need_worktree_prune and not dry_run:
-        run_git(repo, ["worktree", "prune"])
 
     # Refresh live worktree list after Phase 1 for branch/file checks.
     live_worktrees_after_p1 = parse_worktrees(repo)

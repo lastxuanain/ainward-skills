@@ -437,13 +437,24 @@ class RepoCleanTestCase(unittest.TestCase):
         git(self.repo, "checkout", "main")
         git(self.repo, "merge", "--no-ff", "feat/hot-merged", "-m", "merge hot", env_extra={"GIT_AUTHOR_DATE": f"{int(time.time() - 5)} +0000", "GIT_COMMITTER_DATE": f"{int(time.time() - 5)} +0000"})
 
-        # 3. Cherry-equivalent idle branch -> green
+        # 3. Cherry-equivalent idle branch -> MUST be yellow (with preview) so Agent verifies semantics!
         git(self.repo, "checkout", "-b", "feat/cherry")
         cherry_sha = commit_file(self.repo, "cherry.txt", "cherry\n", "feat: cherry", seconds_ago=3600)
         backdate_branch_reflog(self.repo, "feat/cherry", 3600)
         git(self.repo, "checkout", "main")
         git(self.repo, "cherry-pick", cherry_sha)
         backdate_branch_reflog(self.repo, "main", 3600)
+
+        # 3b. Clean idle worktree mounting another cherry-equivalent branch -> ALSO yellow!
+        git(self.repo, "checkout", "-b", "feat/cherry-wt")
+        cherry_wt_sha = commit_file(self.repo, "cherry_wt.txt", "cherry-wt\n", "feat: cherry wt", seconds_ago=3600)
+        backdate_branch_reflog(self.repo, "feat/cherry-wt", 3600)
+        git(self.repo, "checkout", "main")
+        git(self.repo, "cherry-pick", cherry_wt_sha)
+        backdate_branch_reflog(self.repo, "main", 3600)
+        wt_cherry = self.tmp_root / "wt-cherry"
+        git(self.repo, "worktree", "add", str(wt_cherry), "feat/cherry-wt")
+        backdate_worktree_admin(wt_cherry, 3600)
 
         # 4. Unmerged idle branch -> yellow with preview
         git(self.repo, "checkout", "-b", "feat/wip")
@@ -455,6 +466,7 @@ class RepoCleanTestCase(unittest.TestCase):
         it_fresh = self.find_item(res, "branch", "feat/fresh-parallel")
         it_hot = self.find_item(res, "branch", "feat/hot-merged")
         it_cherry = self.find_item(res, "branch", "feat/cherry")
+        it_cherry_wt = self.find_item(res, "worktree", "wt-cherry")
         it_wip = self.find_item(res, "branch", "feat/wip")
 
         self.assertEqual(it_fresh["zone"], "yellow")
@@ -463,14 +475,22 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertEqual(it_hot["zone"], "yellow")
         self.assertIn("hot_or_unreadable_signal", it_hot["reasons"])
 
-        self.assertEqual(it_cherry["zone"], "green")
+        self.assertEqual(it_cherry["zone"], "yellow")
+        self.assertTrue(it_cherry["details"]["cherry_equivalent"])
         self.assertIn("patch_equivalent_cherry", it_cherry["reasons"])
+        self.assertIn("unmerged_commits", it_cherry["reasons"])
+        self.assertTrue(it_cherry["preview"]["commits_ahead"])
+        self.assertIn("cherry.txt", it_cherry["preview"]["diff_stat"])
+
+        self.assertEqual(it_cherry_wt["zone"], "yellow")
+        self.assertIn("patch_equivalent_cherry_branch", it_cherry_wt["reasons"])
+        self.assertIn("unmerged_branch", it_cherry_wt["reasons"])
 
         self.assertEqual(it_wip["zone"], "yellow")
         self.assertTrue(it_wip["preview"]["commits_ahead"])
         self.assertIn("wip_feature.py", it_wip["preview"]["diff_stat"])
 
-        # Clean cherry branch and verify recovery command restores it.
+        # Explicitly confirmed clean of yellow cherry branch still deletes cleanly and recovery restores it.
         cres = self.clean(res["snapshot_path"], [it_cherry["id"]])
         self.assertEqual(cres["summary"]["cleaned"], 1)
         self.assertEqual(git(self.repo, "branch", "--list", "feat/cherry").stdout.strip(), "")
@@ -1202,6 +1222,110 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertEqual(cres_gone["summary"]["skipped"], 1)
         self.assertEqual(cres_gone["skipped"][0]["reason"], "already_gone")
         self.assertFalse(any(r["id"] == it_wt["id"] for r in cres_gone["retained_yellow"]))
+
+    def test_index_special_flags_blocked_and_sparse_checkout_allowed(self) -> None:
+        commit_file(self.repo, "sub/only_sparse.txt", "sparse-content\n", "feat: add nested file", seconds_ago=3600)
+
+        # 1. Worktree with --skip-worktree modified file (invisible to `git status`) -> yellow + refused on clean!
+        wt_skip = self.tmp_root / "wt-skip-worktree"
+        git(self.repo, "worktree", "add", "--detach", str(wt_skip), "main")
+        git(wt_skip, "update-index", "--skip-worktree", "app.py")
+        (wt_skip / "app.py").write_text("print('hidden-skip-worktree-edit')\n", encoding="utf-8")
+        backdate_worktree_admin(wt_skip, 3600)
+
+        # 2. Worktree with --assume-unchanged (even unmodified on disk) -> yellow + refused on clean (strict fail-closed)!
+        wt_assume = self.tmp_root / "wt-assume-unchanged"
+        git(self.repo, "worktree", "add", "--detach", str(wt_assume), "main")
+        git(wt_assume, "update-index", "--assume-unchanged", "app.py")
+        backdate_worktree_admin(wt_assume, 3600)
+
+        # 3. Clean worktree at scan time that gets --skip-worktree AFTER scan -> TOCTOU refused on clean!
+        wt_toctou = self.tmp_root / "wt-toctou-skip"
+        git(self.repo, "worktree", "add", "--detach", str(wt_toctou), "main")
+        backdate_worktree_admin(wt_toctou, 3600)
+
+        # 4. Clean idle sparse-checkout worktree (unmaterialized S entry not on disk) -> MUST still be green!
+        wt_sparse = self.tmp_root / "wt-sparse"
+        git(self.repo, "worktree", "add", "--no-checkout", "--detach", str(wt_sparse), "main")
+        git(wt_sparse, "sparse-checkout", "init", "--no-cone")
+        git(wt_sparse, "sparse-checkout", "set", "app.py", ".gitignore")
+        git(wt_sparse, "checkout", "HEAD")
+        backdate_worktree_admin(wt_sparse, 3600)
+        self.assertFalse((wt_sparse / "sub" / "only_sparse.txt").exists())
+
+        res = self.scan(scope="git")
+        it_skip = self.find_item(res, "worktree", "wt-skip-worktree")
+        it_assume = self.find_item(res, "worktree", "wt-assume-unchanged")
+        it_toctou = self.find_item(res, "worktree", "wt-toctou-skip")
+        it_sparse = self.find_item(res, "worktree", "wt-sparse")
+
+        self.assertEqual(it_skip["zone"], "yellow")
+        self.assertIn("index_special_flags", it_skip["reasons"])
+        self.assertEqual(it_skip["details"]["index_special_flag_paths"], ["app.py"])
+        self.assertEqual(it_skip["details"]["index_special_flags"][0]["flags"], ["skip-worktree"])
+        self.assertEqual(it_skip["details"]["index_special_flags"][0]["disk_state"], "modified")
+
+        self.assertEqual(it_assume["zone"], "yellow")
+        self.assertIn("index_special_flags", it_assume["reasons"])
+        self.assertEqual(it_assume["details"]["index_special_flags"][0]["flags"], ["assume-unchanged"])
+        self.assertEqual(it_assume["details"]["index_special_flags"][0]["disk_state"], "identical")
+
+        self.assertEqual(it_toctou["zone"], "green")
+        self.assertEqual(it_sparse["zone"], "green")
+
+        # Introduce hidden --assume-unchanged edit AFTER scan on wt_toctou
+        git(wt_toctou, "update-index", "--assume-unchanged", "app.py")
+        (wt_toctou / "app.py").write_text("print('late-hidden-edit')\n", encoding="utf-8")
+
+        cres = self.clean(res["snapshot_path"], [it_skip["id"], it_assume["id"], it_toctou["id"], it_sparse["id"]])
+        self.assertEqual(cres["summary"]["cleaned"], 1)
+        self.assertEqual(cres["cleaned"][0]["id"], it_sparse["id"])
+        self.assertEqual(cres["summary"]["skipped"], 3)
+        for sk in cres["skipped"]:
+            self.assertIn("skip-worktree/assume-unchanged", sk["reason"])
+
+        # All 3 flagged worktrees and their hidden local edits must remain completely intact!
+        self.assertTrue(wt_skip.is_dir())
+        self.assertEqual((wt_skip / "app.py").read_text(encoding="utf-8"), "print('hidden-skip-worktree-edit')\n")
+        self.assertTrue(wt_assume.is_dir())
+        self.assertTrue(wt_toctou.is_dir())
+        self.assertEqual((wt_toctou / "app.py").read_text(encoding="utf-8"), "print('late-hidden-edit')\n")
+        self.assertFalse(wt_sparse.exists())
+
+    def test_targeted_worktree_remove_preserves_unselected_prunable_worktrees(self) -> None:
+        wt_normal = self.tmp_root / "wt-normal-clean"
+        wt_prunable_a = self.tmp_root / "wt-prunable-a"
+        wt_prunable_b = self.tmp_root / "wt-prunable-b"
+
+        for wt in (wt_normal, wt_prunable_a, wt_prunable_b):
+            git(self.repo, "worktree", "add", "--detach", str(wt), "main")
+            backdate_worktree_admin(wt, 3600)
+
+        # Externally delete directories for a and b so both become prunable
+        shutil.rmtree(wt_prunable_a)
+        shutil.rmtree(wt_prunable_b)
+
+        res = self.scan(scope="git")
+        it_normal = self.find_item(res, "worktree", "wt-normal-clean")
+        it_pa = self.find_item(res, "worktree", "wt-prunable-a")
+        it_pb = self.find_item(res, "worktree", "wt-prunable-b")
+
+        # 1. Removing wt_normal MUST NOT run global `worktree prune` or wipe wt_prunable_a/b
+        c1 = self.clean(res["snapshot_path"], [it_normal["id"]])
+        self.assertEqual(c1["summary"]["cleaned"], 1)
+        wt_list_1 = git(self.repo, "worktree", "list", "--porcelain").stdout
+        self.assertNotIn("wt-normal-clean", wt_list_1)
+        self.assertIn("wt-prunable-a", wt_list_1)
+        self.assertIn("wt-prunable-b", wt_list_1)
+
+        # 2. Removing ONLY wt_prunable_a MUST preserve unselected wt_prunable_b
+        c2 = self.clean(res["snapshot_path"], [it_pa["id"]])
+        self.assertEqual(c2["summary"]["cleaned"], 1)
+        self.assertEqual(c2["cleaned"][0]["action"], "pruned")
+        wt_list_2 = git(self.repo, "worktree", "list", "--porcelain").stdout
+        self.assertNotIn("wt-prunable-a", wt_list_2)
+        self.assertIn("wt-prunable-b", wt_list_2)
+        self.assertIsNotNone(it_pb)
 
 
 if __name__ == "__main__":

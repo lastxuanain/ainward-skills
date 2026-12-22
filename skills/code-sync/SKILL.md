@@ -124,11 +124,13 @@ and verification.
 ### Step 3: Safe Isolated Landing, Verification & Delivery
 
 1. Prepare the landing workspace via script (never runs `git stash`; safely
-   fast-forwards clean mounted worktrees or unmounted refs, leaves dirty
-   mounted worktrees unmoved, or creates isolated `../<repo>-sync-<target>`
-   marked inside its private gitdir for `repo-clean` interop; pass
-   `--reuse-temp-worktree` only after the user confirms reusing an existing
-   registered `*-sync-*` worktree):
+   fast-forwards clean mounted worktrees with `--no-overwrite-ignore`—failing
+   closed if an upstream file would overwrite a local ignored file—or unmounted
+   refs, leaves mounted worktrees with dirty edits or
+   `skip-worktree`/`assume-unchanged` flags unmoved, or creates isolated
+   `../<repo>-sync-<target>` marked inside its private gitdir for `repo-clean`
+   interop; pass `--reuse-temp-worktree` only after the user confirms reusing
+   an existing registered `*-sync-*` worktree):
    ```bash
    python3 "<skill-dir>/scripts/code_sync.py" prepare --repo "<cwd>" --target "<target>" [--allow-diverged-local] [--reuse-temp-worktree]
    ```
@@ -154,12 +156,13 @@ and verification.
      and `reused_temp_worktree` are `false`. When either is `true`, first seal
      the exact temp-worktree state into an OS-temp `0600` snapshot (verifying
      branch, `base_sha`, allowlisted file/index SHA-256 digests, and surfacing
-     any `unique_ignored_files`):
+     any `index_special_flags` or `unique_ignored_files`):
      ```bash
      python3 "<skill-dir>/scripts/code_sync.py" snapshot --repo "<cwd>" --worktree "<landing_path>" --target "<target>" --base-sha "<base_sha>" --files "<csv-synced-files>"
      ```
-     If `unique_ignored_files` or `unverifiable_ignored` is reported, note the
-     paths in the summary (`finish` refuses before commit while they exist).
+     If `index_special_flags`, `unique_ignored_files`, or `unverifiable_ignored`
+     is reported, note the paths in the summary (`finish` refuses before commit
+     while they exist).
      Then open one `ask_question` card:
      - `(Recommended) Commit synced files on <target> and remove temporary worktree`
      - *(Include when non-trivial semantic rewrites occurred or temp-worktree
@@ -173,12 +176,17 @@ and verification.
      are applied inside `<landing_path>`, update the synced file list if
      companion files were touched and take a fresh `snapshot` before any
      re-review or final commit gate. Once commit is confirmed, run the
-     snapshot-verified commit & cleanup script and report `commit_sha`—if
-     `finish` refuses due to drift (`branch_drifted`, `head_drifted`,
-     `content_drifted`, `marker_drifted`) or `unique_ignored_files` /
-     `unverifiable_ignored_files`, stop immediately and report the exact paths
-     and cause without auto-re-running `snapshot`, deleting files, or falling
-     back to raw `git commit`:)*
+     snapshot-verified commit & cleanup script and report `commit_sha` and the
+     actual `committed_files`—if `finish` refuses due to pre-commit drift/flags
+     (`branch_drifted`, `head_drifted`, `content_drifted`, `marker_drifted`,
+     `index_special_flags`, `unique_ignored_files`, `unverifiable_ignored_files`)
+     or post-commit hook side effects (`commit_scope_mismatch`,
+     `commit_tree_drifted`, `post_commit_head_unexpected`,
+     `post_commit_worktree_dirty`, `post_commit_index_special_flags`,
+     `post_commit_unique_ignored_files`, `post_commit_unverifiable_ignored_files`),
+     stop immediately and report the exact paths, real commit SHA, and recovery
+     command without auto-re-running `snapshot`, auto-resetting, deleting files,
+     or falling back to raw `git commit`:)*
      ```bash
      python3 "<skill-dir>/scripts/code_sync.py" finish --snapshot "<snapshot_path>" --message "<commit-msg>"
      ```

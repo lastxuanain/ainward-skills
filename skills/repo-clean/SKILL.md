@@ -64,15 +64,20 @@ items and clear user confirmation.
      `origin/*`, tracked files, `.env*` in kept worktrees, active build caches,
      and persistent AI/editor configs are never listed.
    - **Deterministic `🟢` vs. `🟡` split**: requires all idle signals
-     `> 10 min`; compares worktree non-cache ignored files (e.g. `.env`) by
-     SHA-256 against kept reference worktrees (byte-identical copies stay `🟢`,
-     unique/modified files or worktrees with initialized submodules route to
-     `🟡`); classifies stashes as `🟢` only when empty (including staged index
-     `stash@{n}^2`) or exact blob-OID matched across working tree, index
-     (`^2`), and untracked (`^3`) on `<base_branch>` or `HEAD`; recognizes
-     clean, idle `code-sync` temp worktrees carrying a verified private-gitdir
-     marker as `🟢` (`stale_code_sync_worktree`, removing only the temp checkout
-     directory while keeping protected branches intact); routes unmarked legacy
+     `> 10 min`; classifies branches as `🟢` only when truly merged into
+     `<base_branch>` (Git ancestor)—patch-equivalent (`git cherry`) unmerged
+     branches and worktrees mounting them route to `🟡` with `commits_ahead` /
+     `diff_stat` previews for semantic verification; compares worktree
+     non-cache ignored files (e.g. `.env`) by SHA-256 against kept reference
+     worktrees (byte-identical copies stay `🟢`, unique/modified files,
+     initialized submodules, or non-sparse `skip-worktree` /
+     `assume-unchanged` index flags route to `🟡`); classifies stashes as `🟢`
+     only when empty (including staged index `stash@{n}^2`) or exact blob-OID
+     matched across working tree, index (`^2`), and untracked (`^3`) on
+     `<base_branch>` or `HEAD`; recognizes clean, idle `code-sync` temp
+     worktrees carrying a verified private-gitdir marker as `🟢`
+     (`stale_code_sync_worktree`, removing only the temp checkout directory
+     while keeping protected branches intact); routes unmarked legacy
      `*-sync-*` checkouts, untouched branches, `*.swp`, and AI scratch docs
      (`PLAN*`, `docs/plans/`, `.claude/plans/`, etc., deduplicated against
      registered Git worktrees) to `🟡`.
@@ -120,17 +125,18 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
    ```
    The script re-checks the protection floor, live `<base_branch>` ancestry,
    and TOCTOU fingerprints (skipping any item modified by a parallel session
-   since `scan` or blocked by submodules), writes durable backups of unique
-   ignored files to `fallback_dir` before mutating or removing a worktree
-   (aborting with original data intact if the backup location is unavailable,
-   cleaning up the backup copies and rolling back backup stashes if
-   `git worktree remove` refuses, and moving durable copies to OS Trash after
-   removal in `auto` mode while keeping them in `fallback_dir` if Trash fails),
-   moves deleted scratch/temp files to OS Trash (or
+   since `scan` or blocked by submodules or `skip-worktree`/`assume-unchanged`
+   index flags), writes durable backups of unique ignored files to
+   `fallback_dir` before mutating or removing a worktree (aborting with original
+   data intact if the backup location is unavailable, cleaning up the backup
+   copies and rolling back backup stashes if `git worktree remove` refuses, and
+   moving durable copies to OS Trash after removal in `auto` mode while keeping
+   them in `fallback_dir` if Trash fails), removes only selected worktrees
+   (using targeted `git worktree remove` without `--force` or global
+   `git worktree prune`), moves deleted scratch/temp files to OS Trash (or
    `~/.local/share/repo-clean-trash/<repo>/<ts>/` when no OS Trash tool is
    available), resolves stashes dynamically by OID in descending order, and
-   executes strictly in `Worktrees → Branches → Stashes → Scratch/Temp` order
-   without `--force`.
+   executes strictly in `Worktrees → Branches → Stashes → Scratch/Temp` order.
 2. **Receipt**: summarize `summary.cleaned` counts + freed space, report any
    `skipped` (e.g. `drifted`) or `failed` items transparently, list
    `retained_yellow` items, and print the copy-pasteable `recovery` block

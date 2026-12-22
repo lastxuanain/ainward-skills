@@ -17,10 +17,13 @@ Subcommands:
             content + staged-index SHA-256 digests, surfaces any unique ignored
             files, and writes a 0600 snapshot JSON in OS temp storage.
   finish    After explicit user confirmation, re-verifies branch, HEAD, marker,
-            strict allowlist, content + index fingerprint, and absence of unique
-            or unverifiable Git-ignored files against `--snapshot` BEFORE
-            staging/committing on `<target>`, then removes the temp worktree
-            without `--force` and prunes.
+            strict allowlist, content + index fingerprint, absence of
+            skip-worktree/assume-unchanged flags, and absence of unique or
+            unverifiable Git-ignored files against `--snapshot` BEFORE
+            staging/committing on `<target>`, verifies the actual committed
+            tree/files and post-commit worktree cleanliness/ignored files
+            after Git hooks run, then removes only the temp worktree cleanly
+            without `--force` or global `worktree prune`.
 """
 
 from __future__ import annotations
@@ -101,6 +104,7 @@ def run_git(
     check: bool = False,
     binary: bool = False,
     no_optional_locks: bool = True,
+    input_bytes: Optional[bytes] = None,
 ) -> subprocess.CompletedProcess:
     cmd = ["git"]
     if no_optional_locks:
@@ -108,6 +112,7 @@ def run_git(
     cmd.extend(["-C", repo, *args])
     proc = subprocess.run(
         cmd,
+        input=input_bytes,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=not binary,
@@ -360,6 +365,153 @@ def get_dirty_and_ignored(wt_path: str) -> Tuple[List[Dict[str, str]], List[str]
         binary=True,
     )
     return parse_status_porcelain_z_with_ignored(proc.stdout)
+
+
+def detect_index_special_flags(wt_path: str) -> List[Dict[str, Any]]:
+    """Detect skip-worktree and assume-unchanged index entries (excluding unmaterialized sparse-checkout entries)."""
+    proc = run_git(wt_path, ["ls-files", "-v", "-z"], check=True, binary=True)
+    sparse_proc = run_git(wt_path, ["config", "--bool", "--get", "core.sparseCheckout"])
+    sparse_enabled = sparse_proc.returncode == 0 and sparse_proc.stdout.strip().lower() == "true"
+
+    flagged: List[Tuple[str, List[str]]] = []
+    seen_paths: Set[str] = set()
+    for raw in proc.stdout.split(b"\x00"):
+        if not raw or len(raw) < 3:
+            continue
+        tag = chr(raw[0])
+        if raw[1:2] != b" ":
+            continue
+        is_skip_worktree = tag in ("S", "s")
+        is_assume_unchanged = tag.islower()
+        if not is_skip_worktree and not is_assume_unchanged:
+            continue
+        rel = normalize_relpath(raw[2:].decode("utf-8", "surrogateescape"))
+        if not rel or rel in seen_paths:
+            continue
+        abs_p = os.path.join(wt_path, rel)
+        if is_skip_worktree and not is_assume_unchanged and sparse_enabled and not os.path.lexists(abs_p):
+            # Standard unmaterialized sparse-checkout path outside the sparse cone.
+            continue
+        seen_paths.add(rel)
+        flags: List[str] = []
+        if is_skip_worktree:
+            flags.append("skip-worktree")
+        if is_assume_unchanged:
+            flags.append("assume-unchanged")
+        flagged.append((rel, flags))
+
+    if not flagged:
+        return []
+
+    index_meta: Dict[str, Tuple[str, str]] = {}
+    flagged_paths = [p for p, _ in flagged]
+    chunk_size = 200
+    for i in range(0, len(flagged_paths), chunk_size):
+        chunk = flagged_paths[i : i + chunk_size]
+        s_proc = run_git(wt_path, ["ls-files", "-s", "-z", "--", *chunk], binary=True)
+        if s_proc.returncode != 0:
+            continue
+        for entry in s_proc.stdout.split(b"\x00"):
+            if not entry:
+                continue
+            tab_idx = entry.find(b"\t")
+            if tab_idx == -1:
+                continue
+            meta = entry[:tab_idx].decode("ascii", "replace").split()
+            rel_p = normalize_relpath(entry[tab_idx + 1 :].decode("utf-8", "surrogateescape"))
+            if len(meta) >= 3 and rel_p not in index_meta:
+                index_meta[rel_p] = (meta[0], meta[1])
+
+    results: List[Dict[str, Any]] = []
+    for rel, flags in sorted(flagged, key=lambda x: x[0]):
+        abs_p = os.path.join(wt_path, rel)
+        meta = index_meta.get(rel)
+        if not os.path.lexists(abs_p):
+            disk_state = "deleted"
+        elif meta is None:
+            disk_state = "unreadable"
+        else:
+            mode, expected_oid = meta
+            try:
+                st = os.lstat(abs_p)
+                if mode == "160000":
+                    disk_state = "submodule"
+                elif mode == "120000":
+                    if not os.path.islink(abs_p):
+                        disk_state = "type_mismatch"
+                    else:
+                        link_target = os.fsencode(os.readlink(abs_p))
+                        h_proc = run_git(wt_path, ["hash-object", "--stdin"], binary=True, input_bytes=link_target)
+                        if h_proc.returncode != 0:
+                            disk_state = "unreadable"
+                        else:
+                            actual_oid = h_proc.stdout.decode("ascii", "replace").strip()
+                            disk_state = "identical" if actual_oid == expected_oid else "modified"
+                elif mode in ("100644", "100755"):
+                    if os.path.islink(abs_p) or not os.path.isfile(abs_p):
+                        disk_state = "type_mismatch"
+                    else:
+                        exec_matches = (mode == "100755") == bool(st.st_mode & 0o111)
+                        if not exec_matches:
+                            disk_state = "modified"
+                        else:
+                            h_proc = run_git(wt_path, ["hash-object", "--", abs_p])
+                            if h_proc.returncode != 0:
+                                disk_state = "unreadable"
+                            else:
+                                actual_oid = h_proc.stdout.strip()
+                                disk_state = "identical" if actual_oid == expected_oid else "modified"
+                else:
+                    disk_state = "unreadable"
+            except OSError:
+                disk_state = "unreadable"
+        results.append({"path": rel, "flags": flags, "disk_state": disk_state})
+    return results
+
+
+def format_index_special_flags(entries: Sequence[Dict[str, Any]]) -> str:
+    parts: List[str] = []
+    for item in entries:
+        flags_txt = "+".join(item.get("flags", []))
+        state_txt = item.get("disk_state", "unknown")
+        parts.append(f"{item['path']} ({flags_txt}, {state_txt})")
+    return ", ".join(parts)
+
+
+def parse_git_overwrite_paths(stderr_text: str) -> List[str]:
+    """Extract conflicting file paths reported by Git merge/checkout overwrite errors."""
+    paths: List[str] = []
+    collecting = False
+    for raw_line in stderr_text.splitlines():
+        low = raw_line.lower()
+        if "would be overwritten by" in low:
+            collecting = True
+            continue
+        if collecting:
+            if raw_line.startswith("\t"):
+                p = normalize_relpath(raw_line.strip())
+                if p and p not in paths:
+                    paths.append(p)
+            elif raw_line.strip().lower().startswith(("please ", "aborting")):
+                collecting = False
+            elif raw_line.startswith(" "):
+                p = normalize_relpath(raw_line.strip())
+                if p and p not in paths:
+                    paths.append(p)
+            else:
+                collecting = False
+    return paths
+
+
+def parse_nul_paths(raw: bytes) -> List[str]:
+    paths: List[str] = []
+    for tok in raw.split(b"\x00"):
+        if not tok:
+            continue
+        rel = normalize_relpath(tok.decode("utf-8", "surrogateescape"))
+        if rel and rel not in paths:
+            paths.append(rel)
+    return sorted(paths)
 
 
 def inspect_worktree_ignored_files(
@@ -655,6 +807,7 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
 
     mounted_dirty_files: List[Dict[str, str]] = get_dirty_files(mounted_wt["path"]) if mounted_wt else []
     mounted_dirty = len(mounted_dirty_files) > 0
+    mounted_index_flags: List[Dict[str, Any]] = detect_index_special_flags(mounted_wt["path"]) if mounted_wt else []
 
     primary = ctx["primary_worktree"]
     repo_name = os.path.basename(primary)
@@ -686,7 +839,7 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
         needs_decision = True
         decision_reason = "target_diverged_from_remote"
     elif alignment == "can_ff":
-        if mounted_wt and mounted_dirty:
+        if mounted_wt and (mounted_dirty or mounted_index_flags):
             audit_ref = local_ref
             cached_remote_used = False
             lagging_dirty_worktree_commits = behind
@@ -716,6 +869,7 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
         "mounted_sync_marker": mounted_sync_marker,
         "mounted_worktree_dirty": mounted_dirty,
         "mounted_worktree_dirty_files": mounted_dirty_files,
+        "mounted_worktree_index_flags": mounted_index_flags,
         "lagging_dirty_worktree_commits": lagging_dirty_worktree_commits,
         "audit_target_ref": audit_ref,
         "cached_remote_used": cached_remote_used,
@@ -797,8 +951,35 @@ def cmd_prepare(
                 error_code="temp_worktree_exists",
                 details={"planned_temp_worktree": wt_path, "registered": True},
             )
-        if info["alignment"] == "can_ff" and not info["mounted_worktree_dirty"]:
-            run_git(wt_path, ["merge", "--ff-only", f"refs/remotes/{remote}/{target}"], check=True)
+        if (
+            info["alignment"] == "can_ff"
+            and not info["mounted_worktree_dirty"]
+            and not info["mounted_worktree_index_flags"]
+        ):
+            ff_proc = run_git(
+                wt_path,
+                ["merge", "--ff-only", "--no-overwrite-ignore", f"refs/remotes/{remote}/{target}"],
+            )
+            if ff_proc.returncode != 0:
+                stderr_text = ff_proc.stderr.strip()
+                conflict_paths = parse_git_overwrite_paths(stderr_text)
+                is_overwrite = (
+                    bool(conflict_paths)
+                    or "overwritten by merge" in stderr_text.lower()
+                    or "overwrite" in stderr_text.lower()
+                )
+                raise CodeSyncError(
+                    f"Refused to fast-forward '{target}' in '{wt_path}' because local files would be overwritten"
+                    + (f": {', '.join(conflict_paths)}" if conflict_paths else f": {stderr_text}"),
+                    error_code="ff_ignored_conflict" if is_overwrite else "ff_failed",
+                    details={
+                        "worktree": wt_path,
+                        "target_branch": target,
+                        "remote_ref": f"refs/remotes/{remote}/{target}",
+                        "conflicting_paths": conflict_paths,
+                        "git_stderr": stderr_text,
+                    },
+                )
             fast_forwarded = True
             cached_remote_used = True
         live_sha = run_git(wt_path, ["rev-parse", "HEAD"], check=True).stdout.strip()
@@ -825,6 +1006,7 @@ def cmd_prepare(
             "lagging_dirty_worktree_commits": info["lagging_dirty_worktree_commits"],
             "target_dirty": info["mounted_worktree_dirty"],
             "target_dirty_files": info["mounted_worktree_dirty_files"],
+            "target_index_special_flags": info["mounted_worktree_index_flags"],
         }
 
     # Case B: <target> is NOT checked out anywhere -> align ref safely and create sibling worktree.
@@ -862,6 +1044,7 @@ def cmd_prepare(
         "lagging_dirty_worktree_commits": 0,
         "target_dirty": False,
         "target_dirty_files": [],
+        "target_index_special_flags": [],
     }
 
 
@@ -981,6 +1164,7 @@ def cmd_snapshot(
         )
 
     requested_files = parse_allowlist_paths(wt_real, files_csv.split(","))
+    index_special_flags = detect_index_special_flags(wt_real)
     live_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
     enforce_allowlist(live_dirty, requested_files)
     if not live_dirty:
@@ -1023,11 +1207,16 @@ def cmd_snapshot(
         "dirty_digest": dirty_digest,
         "file_digests": file_digests,
         "cached_diff_sha256": cached_diff_sha256,
+        "index_special_flags": index_special_flags,
         "unique_ignored_files": unique_ignored_paths,
         "identical_ignored_files": identical_ignored_paths,
         "unverifiable_ignored": ignored_info["unverifiable_ignored"],
         "unverifiable_reasons": ignored_info["unverifiable_reasons"],
-        "can_finish": (len(unique_ignored_paths) == 0 and not ignored_info["unverifiable_ignored"]),
+        "can_finish": (
+            len(unique_ignored_paths) == 0
+            and not ignored_info["unverifiable_ignored"]
+            and len(index_special_flags) == 0
+        ),
     }
 
     parent_dir = os.path.dirname(snapshot_path)
@@ -1151,6 +1340,16 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
 
     requested_files = parse_allowlist_paths(wt_real, snap["files"])
 
+    # Refuse BEFORE staging/committing if skip-worktree or assume-unchanged index flags hide potential edits.
+    live_index_flags = detect_index_special_flags(wt_real)
+    if live_index_flags:
+        raise CodeSyncError(
+            "Refusing to commit and remove temp worktree with skip-worktree/assume-unchanged index flags: "
+            + format_index_special_flags(live_index_flags),
+            error_code="index_special_flags",
+            details={"index_special_flags": live_index_flags, "worktree": wt_real},
+        )
+
     # Enforce strict scope allowlist & exact content/index fingerprint before staging/committing.
     live_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
     enforce_allowlist(live_dirty, requested_files)
@@ -1174,7 +1373,8 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
         )
 
     # Refuse BEFORE committing if unique or unverifiable non-cache ignored files exist in temp worktree.
-    ignored_info = inspect_worktree_ignored_files(wt_real, ignored_paths, get_reference_worktrees(ctx, wt_real))
+    ref_worktrees = get_reference_worktrees(ctx, wt_real)
+    ignored_info = inspect_worktree_ignored_files(wt_real, ignored_paths, ref_worktrees)
     if ignored_info["unverifiable_ignored"]:
         raise CodeSyncError(
             "Refusing to commit and remove temp worktree containing unverifiable non-cache ignored files",
@@ -1201,24 +1401,196 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
     if staged_check.returncode == 0:
         raise CodeSyncError("Nothing staged for the requested --files; refusing empty commit", error_code="nothing_to_commit")
 
-    run_git(wt_real, ["commit", "-m", message], check=True)
-    commit_sha = run_git(wt_real, ["rev-parse", "HEAD"], check=True).stdout.strip()
+    expected_head = snap["expected_head"]
+    expected_tree = run_git(wt_real, ["write-tree"], check=True).stdout.strip()
 
-    # Remove temp worktree cleanly (never --force).
+    commit_proc = run_git(wt_real, ["commit", "-m", message])
+    if commit_proc.returncode != 0:
+        raise CodeSyncError(
+            f"git commit failed: {commit_proc.stderr.strip()}",
+            error_code="commit_failed",
+            details={"worktree": wt_real, "branch": expected_branch, "git_stderr": commit_proc.stderr.strip()},
+        )
+
+    # Post-commit verification (keep hooks enabled, never auto-reset, preserve temp worktree on any deviation).
+    post_branch_proc = run_git(wt_real, ["symbolic-ref", "--quiet", "--short", "HEAD"])
+    post_branch = post_branch_proc.stdout.strip() if post_branch_proc.returncode == 0 else None
+    commit_sha = run_git(wt_real, ["rev-parse", "--verify", "HEAD"], check=True).stdout.strip()
+    parents_tokens = run_git(wt_real, ["rev-list", "--parents", "-n", "1", commit_sha], check=True).stdout.strip().split()
+    commit_parents = parents_tokens[1:]
+    diff_tree_proc = run_git(
+        wt_real,
+        ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", expected_head, commit_sha],
+        check=True,
+        binary=True,
+    )
+    actual_committed_files = parse_nul_paths(diff_tree_proc.stdout)
+    actual_tree = run_git(wt_real, ["rev-parse", "--verify", f"{commit_sha}^{{tree}}"], check=True).stdout.strip()
+    recovery_cmd = f"git -C {wt_real} reset --soft {expected_head}"
+
+    if post_branch != expected_branch or commit_parents != [expected_head]:
+        raise CodeSyncError(
+            f"Post-commit HEAD or branch deviated from expected single commit on '{expected_branch}' "
+            f"(HEAD={commit_sha}, parents={commit_parents}, branch={post_branch!r}); "
+            "preserving temp worktree for manual inspection",
+            error_code="post_commit_head_unexpected",
+            details={
+                "commit_sha": commit_sha,
+                "expected_branch": expected_branch,
+                "actual_branch": post_branch,
+                "expected_head": expected_head,
+                "actual_parents": commit_parents,
+                "committed_files": actual_committed_files,
+                "worktree": wt_real,
+                "recovery_command": recovery_cmd,
+            },
+        )
+
+    allowset = set(requested_files)
+    unexpected_committed = sorted(p for p in actual_committed_files if p not in allowset)
+    if unexpected_committed:
+        raise CodeSyncError(
+            f"Commit {commit_sha} included files outside allowlist (likely via Git hook): "
+            f"{', '.join(unexpected_committed)}; preserving temp worktree (manual undo: {recovery_cmd})",
+            error_code="commit_scope_mismatch",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "expected_head": expected_head,
+                "expected_files": requested_files,
+                "committed_files": actual_committed_files,
+                "unexpected_committed_files": unexpected_committed,
+                "expected_tree": expected_tree,
+                "actual_tree": actual_tree,
+                "worktree": wt_real,
+                "recovery_command": recovery_cmd,
+            },
+        )
+
+    if actual_tree != expected_tree:
+        tree_diff_proc = run_git(
+            wt_real,
+            ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "-z", expected_tree, actual_tree],
+            check=True,
+            binary=True,
+        )
+        tree_drifted_files = parse_nul_paths(tree_diff_proc.stdout)
+        raise CodeSyncError(
+            f"Commit {commit_sha} tree content differed from reviewed snapshot (likely modified by Git hook): "
+            f"{', '.join(tree_drifted_files)}; preserving temp worktree (manual undo: {recovery_cmd})",
+            error_code="commit_tree_drifted",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "expected_head": expected_head,
+                "expected_files": requested_files,
+                "committed_files": actual_committed_files,
+                "tree_drifted_files": tree_drifted_files,
+                "expected_tree": expected_tree,
+                "actual_tree": actual_tree,
+                "worktree": wt_real,
+                "recovery_command": recovery_cmd,
+            },
+        )
+
+    # Re-verify temp worktree cleanliness, index flags, and ignored files BEFORE removal (guards post-commit hooks).
+    post_index_flags = detect_index_special_flags(wt_real)
+    if post_index_flags:
+        raise CodeSyncError(
+            f"Committed {commit_sha}, but skip-worktree/assume-unchanged index flags appeared before cleanup: "
+            f"{format_index_special_flags(post_index_flags)}; preserving temp worktree",
+            error_code="post_commit_index_special_flags",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "committed_files": actual_committed_files,
+                "index_special_flags": post_index_flags,
+                "worktree": wt_real,
+            },
+        )
+
+    post_dirty, post_ignored_paths = get_dirty_and_ignored(wt_real)
+    if post_dirty:
+        dirty_paths = sorted({e["path"] for e in post_dirty})
+        raise CodeSyncError(
+            f"Committed {commit_sha}, but temp worktree is dirty after commit (likely created by Git hook): "
+            f"{', '.join(dirty_paths)}; preserving temp worktree",
+            error_code="post_commit_worktree_dirty",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "committed_files": actual_committed_files,
+                "dirty_files": post_dirty,
+                "worktree": wt_real,
+            },
+        )
+
+    post_ignored = inspect_worktree_ignored_files(wt_real, post_ignored_paths, ref_worktrees)
+    if post_ignored["unverifiable_ignored"]:
+        raise CodeSyncError(
+            f"Committed {commit_sha}, but unverifiable non-cache ignored files appeared after commit; "
+            "preserving temp worktree",
+            error_code="post_commit_unverifiable_ignored_files",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "committed_files": actual_committed_files,
+                "unverifiable_reasons": post_ignored["unverifiable_reasons"],
+                "worktree": wt_real,
+            },
+        )
+    if post_ignored["unique_ignored"]:
+        u_paths = [x["path"] for x in post_ignored["unique_ignored"]]
+        raise CodeSyncError(
+            f"Committed {commit_sha}, but unique ignored files appeared after commit (likely created by Git hook): "
+            f"{', '.join(u_paths)}; preserving temp worktree",
+            error_code="post_commit_unique_ignored_files",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "committed_files": actual_committed_files,
+                "unique_ignored_files": u_paths,
+                "worktree": wt_real,
+            },
+        )
+
+    # Remove ONLY this temp worktree cleanly (never --force, never global `worktree prune`).
     rm_proc = run_git(repo, ["worktree", "remove", wt_real])
     if rm_proc.returncode != 0:
         raise CodeSyncError(
             f"Committed {commit_sha}, but `git worktree remove` refused (not forcing): {rm_proc.stderr.strip()}",
             error_code="worktree_remove_failed",
-            details={"commit_sha": commit_sha, "branch": matched_wt["branch"], "worktree": wt_real},
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "committed_files": actual_committed_files,
+                "worktree": wt_real,
+            },
         )
-    run_git(repo, ["worktree", "prune"])
+
+    remaining_wts = parse_worktrees(repo)
+    still_registered = any(
+        wt["path"] == wt_real or os.path.normpath(wt["raw_path"]) == os.path.normpath(wt_real)
+        for wt in remaining_wts
+    )
+    if os.path.exists(wt_real) or still_registered:
+        raise CodeSyncError(
+            f"Committed {commit_sha}, but temp worktree '{wt_real}' is still present or registered after removal",
+            error_code="worktree_remove_failed",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "committed_files": actual_committed_files,
+                "worktree": wt_real,
+            },
+        )
 
     return {
         "schema_version": SCHEMA_VERSION,
-        "branch": matched_wt["branch"],
+        "branch": expected_branch,
         "commit_sha": commit_sha,
-        "committed_files": requested_files,
+        "commit_tree": actual_tree,
+        "committed_files": actual_committed_files,
         "removed_worktree": wt_real,
         "snapshot_path": os.path.abspath(snapshot_path),
         "verified_digest": live_dirty_digest,
