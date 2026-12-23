@@ -26,6 +26,7 @@ import tempfile
 import time
 import unittest
 from typing import Any, Dict, List, Optional
+from unittest import mock
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 CODE_SYNC_SCRIPT = REPO_ROOT / "skills" / "code-sync" / "scripts" / "code_sync.py"
@@ -186,6 +187,276 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertEqual(rc_wt["zone"], "yellow")
         self.assertEqual(rc_wt["details"]["unique_ignored_paths"], [".env.local"])
         self.assertEqual(rc_wt["details"]["identical_ignored_paths"], [".env"])
+
+    def test_env_files_in_cache_named_paths_survive_both_worktree_removal_routes(self) -> None:
+        cs = load_module("cs", CODE_SYNC_SCRIPT)
+        rc = load_module("rc", REPO_CLEAN_SCRIPT)
+        commit_file(self.repo, "ops/build/tasks.py", "# tracked source\n", "build scripts")
+        commit_file(self.repo, ".gitignore", ".env\n.env.*\ndist/\nignored/\n", "ignore outputs")
+        git(self.repo, "checkout", "-b", "feat/env")
+        prep = cs.cmd_prepare(str(self.repo), "main", "origin", False)
+        wt = pathlib.Path(prep["landing_path"])
+
+        def snapshot(name: str) -> Dict[str, Any]:
+            return cs.cmd_snapshot(
+                str(self.repo), str(wt), "main", prep["base_sha"], "core.py", str(self.tmp_root / name)
+            )
+
+        def scan() -> Dict[str, Any]:
+            return rc.build_scan_result(str(self.repo), "git", 600, 10, 50, 4096, str(self.tmp_root / "scan.json"))
+
+        # One explicit ignored file, one collapsed ignored cache, and a cache under an ignored parent.
+        unique = {
+            "ops/build/.env.local": b"LOCAL=1\n",
+            "pkg/dist/sub/.env": b"LOCAL=2\n",
+            "ignored/target/.env.test": b"LOCAL=3\n",
+        }
+        for checkout in (self.repo, wt):
+            (checkout / "dist").mkdir()
+            (checkout / "dist/.env.shared").write_bytes(b"SHARED=1\n")
+        (wt / "dist/bundle.js").write_bytes(b"generated")
+        (wt / "core.py").write_bytes(b"updated = True\n")
+        safe = snapshot("safe.json")
+        self.assertTrue(safe["can_finish"])
+        for rel, data in unique.items():
+            (wt / rel).parent.mkdir(parents=True, exist_ok=True)
+            (wt / rel).write_bytes(data)
+        blocked = snapshot("blocked.json")
+        with self.subTest(route="snapshot"):
+            self.assertFalse(blocked["can_finish"])
+            self.assertEqual(blocked["unique_ignored_files"], sorted(unique))
+            self.assertEqual(blocked["identical_ignored_files"], ["dist/.env.shared"])
+
+        git(wt, "checkout", "--", "core.py")
+        for rel in [*unique, "dist/.env.shared"]:
+            backdate_path(wt / rel)
+        backdate_worktree_admin(wt)
+        backdate_path(pathlib.Path(git(wt, "rev-parse", "--git-dir").stdout.strip()) / cs.MARKER_FILENAME)
+        report = scan()
+        item = next(it for it in report["items"] if it["category"] == "worktree")
+        with self.subTest(route="scan"):
+            self.assertEqual(item["zone"], "yellow")
+            self.assertEqual(item["details"]["unique_ignored_paths"], sorted(unique))
+
+        # New ignored files also invalidate a previously safe confirmation.
+        (wt / "core.py").write_bytes(b"updated = True\n")
+        with self.assertRaises(cs.CodeSyncError) as refused:
+            cs.cmd_finish(safe["snapshot_path"], "port")
+        self.assertEqual(refused.exception.error_code, "unique_ignored_files")
+        self.assertEqual(refused.exception.details["unique_ignored_files"], sorted(unique))
+        self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), prep["base_sha"])
+        git(wt, "checkout", "--", "core.py")
+        dest = str(self.tmp_root / "backups")
+        (wt / "pkg/dist/sub/.env").write_bytes(b"changed\n")
+        drift = rc.execute_clean(report["snapshot_path"], str(item["id"]), False, "fallback", dest)
+        self.assertEqual(drift["summary"]["skipped"], 1)
+        self.assertTrue(wt.exists())
+        (wt / "pkg/dist/sub/.env").write_bytes(unique["pkg/dist/sub/.env"])
+        cleaned = rc.execute_clean(report["snapshot_path"], str(item["id"]), False, "fallback", dest)
+        self.assertFalse(wt.exists())
+        copies = {
+            str(pathlib.Path(entry["original"]).relative_to(wt)): pathlib.Path(entry["destination"]).read_bytes()
+            for entry in cleaned["recovery"]["trashed_files"]
+        }
+        self.assertEqual(copies, unique)
+
+    def test_finish_rejects_edits_between_verification_and_staging(self) -> None:
+        cs = load_module("cs", CODE_SYNC_SCRIPT)
+        git(self.repo, "checkout", "-b", "feat/stage-race")
+        prep = cs.cmd_prepare(str(self.repo), "main", "origin", False)
+        wt = pathlib.Path(prep["landing_path"])
+        target = wt / "core.py"
+        reviewed = b"value = 'reviewed'\n"
+        later = b"value = 'unreviewed'\n"
+        target.write_bytes(reviewed)
+        index = pathlib.Path(git(wt, "rev-parse", "--git-path", "index").stdout.strip())
+        before = (index.read_bytes(), index.stat().st_mtime_ns)
+        blob = git(wt, "hash-object", "core.py").stdout.strip()
+        hooks = self.tmp_root / "hooks"
+        hooks.mkdir()
+        git(wt, "config", "core.hooksPath", str(hooks))
+        hook = hooks / "post-index-change"
+        hook.write_text("#!/bin/sh\ntouch ran-hook\n")
+        hook.chmod(0o755)
+        snap = cs.cmd_snapshot(
+            str(self.repo), str(wt), "main", prep["base_sha"], "core.py", str(self.tmp_root / "approved.json")
+        )
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+        self.assertNotEqual(git(wt, "cat-file", "-e", blob, check=False).returncode, 0)
+        self.assertFalse((wt / "ran-hook").exists())
+        hook.unlink()
+        real_git = cs.run_git
+        staged = []
+
+        def interleave(repo, args, **kwargs):
+            if "add" in args and "-A" in args:
+                target.write_bytes(later)
+                result = real_git(repo, args, **kwargs)
+                staged.append(result.returncode)
+                # Even if a formatter restores the worktree, the staged blob is still wrong.
+                target.write_bytes(reviewed)
+                return result
+            return real_git(repo, args, **kwargs)
+
+        with mock.patch.object(cs, "run_git", side_effect=interleave):
+            with self.assertRaises(cs.CodeSyncError) as refused:
+                cs.cmd_finish(snap["snapshot_path"], "port")
+        self.assertEqual(staged, [0])
+        self.assertEqual(git(self.repo, "rev-parse", "main").stdout.strip(), prep["base_sha"])
+        self.assertEqual(refused.exception.error_code, "content_drifted")
+        self.assertIn("core.py", refused.exception.details["drifted_files"])
+        self.assertEqual(target.read_bytes(), reviewed)
+        self.assertEqual(index.read_bytes(), before[0])
+        self.assertFalse(index.with_name("index.lock").exists())
+
+    def test_copied_indexes_preserve_gits_same_size_edit_detection(self) -> None:
+        cs = load_module("cs", CODE_SYNC_SCRIPT)
+        git(self.repo, "config", "core.trustctime", "false")
+        git(self.repo, "checkout", "-b", "feat/same-size")
+        prep = cs.cmd_prepare(str(self.repo), "main", "origin", False)
+        wt = pathlib.Path(prep["landing_path"])
+        target = wt / "core.py"
+        index = pathlib.Path(git(wt, "rev-parse", "--git-path", "index").stdout.strip())
+        # Simulate a coarse clock. Git must compare bytes for entries as new as the index.
+        backdate_path(target)
+        git(wt, "add", "core.py")
+        timestamp = target.stat().st_mtime_ns
+        os.utime(index, ns=(timestamp, timestamp))
+        changed = target.read_bytes().replace(b"+ 1", b"+ 2")
+        target.write_bytes(changed)
+        os.utime(target, ns=(timestamp, timestamp))
+        snap = cs.cmd_snapshot(
+            str(self.repo), str(wt), "main", prep["base_sha"], "core.py", str(self.tmp_root / "racy.json")
+        )
+        result = cs.cmd_finish(snap["snapshot_path"], "port")
+        self.assertEqual(result["commit_tree"], snap["reviewed_tree"])
+        self.assertEqual(git(self.repo, "show", "main:core.py").stdout, changed.decode())
+
+    def test_finish_protects_verified_index_until_commit_and_respects_existing_lock(self) -> None:
+        cs = load_module("cs", CODE_SYNC_SCRIPT)
+        git(self.repo, "checkout", "-b", "feat/late-stage")
+        prep = cs.cmd_prepare(str(self.repo), "main", "origin", False)
+        wt = pathlib.Path(prep["landing_path"])
+        target = wt / "core.py"
+        target.write_text("reviewed\n")
+        snap = cs.cmd_snapshot(
+            str(self.repo), str(wt), "main", prep["base_sha"], "core.py", str(self.tmp_root / "review.json")
+        )
+        lock = pathlib.Path(git(wt, "rev-parse", "--git-path", "index.lock").stdout.strip())
+        lock.write_bytes(b"another writer")
+        with self.assertRaises(cs.CodeSyncError):
+            cs.cmd_finish(snap["snapshot_path"], "port")
+        self.assertEqual(lock.read_bytes(), b"another writer")
+        self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), prep["base_sha"])
+        lock.unlink()
+
+        real_git = cs.run_git
+        attempts = []
+
+        def stage_during_commit(repo, args, **kwargs):
+            if args[0] == "commit":
+                target.write_text("parallel changes\n")
+                attempts.append(git(wt, "add", "core.py", check=False).returncode)
+            return real_git(repo, args, **kwargs)
+
+        with mock.patch.object(cs, "run_git", side_effect=stage_during_commit):
+            with self.assertRaises(cs.CodeSyncError) as stopped:
+                cs.cmd_finish(snap["snapshot_path"], "port")
+        self.assertEqual(git(self.repo, "show", "main:core.py").stdout, "reviewed\n")
+        self.assertEqual(len(attempts), 1)
+        self.assertNotEqual(attempts[0], 0)
+        self.assertEqual(stopped.exception.error_code, "post_commit_worktree_dirty")
+        self.assertEqual(target.read_text(), "parallel changes\n")
+        self.assertFalse(lock.exists())
+
+    def test_parallel_stash_push_cannot_replace_worktree_backup_in_receipt(self) -> None:
+        rc = load_module("rc", REPO_CLEAN_SCRIPT)
+        wt = self.tmp_root / "dirty"
+        git(self.repo, "worktree", "add", "-b", "feat/backup", str(wt))
+        (wt / "core.py").write_text("worktree changes")
+        report = rc.build_scan_result(str(self.repo), "all", 600, 10, 50, 4096, str(self.tmp_root / "scan.json"))
+        item = next(it for it in report["items"] if it["category"] == "worktree")
+        real_git = rc.run_git
+
+        def interleave(repo, args, **kwargs):
+            result = real_git(repo, args, **kwargs)
+            if args[:2] == ["stash", "push"]:
+                (self.repo / "core.py").write_text("unrelated")
+                git(self.repo, "stash", "push", "-m", "parallel")
+            return result
+
+        with mock.patch.object(rc, "run_git", side_effect=interleave):
+            result = rc.execute_clean(
+                report["snapshot_path"], str(item["id"]), False, "fallback", str(self.tmp_root / "backups")
+            )
+        self.assertFalse(wt.exists())
+        self.assertEqual(git(self.repo, "show", "refs/stash:core.py").stdout, "unrelated")
+        backup = result["recovery"]["worktree_backup_stashes"][0]
+        git(self.repo, "stash", "apply", backup["oid"])
+        self.assertEqual((self.repo / "core.py").read_text(), "worktree changes")
+
+    def test_stash_push_between_two_confirmed_drops_preserves_parallel_work_and_receipt(self) -> None:
+        rc = load_module("rc", REPO_CLEAN_SCRIPT)
+        ts = f"{int(time.time() - 3600)} +0000"
+        for name in ("one", "two"):
+            (self.repo / name).write_text(name)
+            git(self.repo, "stash", "push", "-u", "-m", name, env_extra={"GIT_AUTHOR_DATE": ts, "GIT_COMMITTER_DATE": ts})
+            commit_file(self.repo, name, name, "land " + name)
+        other = self.tmp_root / "parallel"
+        git(self.repo, "worktree", "add", "--detach", str(other), "HEAD")
+        report = rc.build_scan_result(str(self.repo), "all", 600, 10, 50, 4096, str(self.tmp_root / "scan.json"))
+        items = [it for it in report["items"] if it["category"] == "stash"]
+        approved = {it["details"]["oid"] for it in items}
+        self.assertEqual(len(approved), 2)
+        self.assertTrue(all(it["zone"] == "green" for it in items))
+        real_git = rc.run_git
+        parallel = []
+
+        def interleave(repo, args, **kwargs):
+            result = real_git(repo, args, **kwargs)
+            if args[:2] == ["stash", "drop"] and not parallel:
+                (other / "core.py").write_text("parallel work")
+                git(other, "stash", "push", "-m", "unrelated")
+                parallel.append(git(other, "rev-parse", "refs/stash").stdout.strip())
+            return result
+
+        with mock.patch.object(rc, "run_git", side_effect=interleave):
+            result = rc.execute_clean(
+                report["snapshot_path"], ",".join(str(i["id"]) for i in items), False, "fallback", str(self.tmp_root / "backups")
+            )
+        self.assertEqual(len(parallel), 1)
+        self.assertEqual(git(self.repo, "stash", "list", "--format=%H").stdout.splitlines(), parallel)
+        self.assertEqual({it["oid"] for it in result["cleaned"]}, approved)
+        self.assertEqual(set(result["recovery"]["stashes"]), {f"git stash apply {oid}" for oid in approved})
+
+    def test_stash_push_at_drop_boundary_cannot_produce_a_false_receipt(self) -> None:
+        rc = load_module("rc", REPO_CLEAN_SCRIPT)
+        (self.repo / "core.py").write_text("approved")
+        git(self.repo, "stash", "push", "-m", "approved")
+        report = rc.build_scan_result(str(self.repo), "all", 600, 10, 50, 4096, str(self.tmp_root / "scan.json"))
+        item = next(it for it in report["items"] if it["category"] == "stash")
+        approved = item["details"]["oid"]
+        parallel = []
+        real_git = rc.run_git
+
+        def interleave(repo, args, **kwargs):
+            # Simulate a separate Git process after the last lookup, before Git opens the reflog.
+            if args[:2] == ["stash", "drop"] and not parallel:
+                (self.repo / "core.py").write_text("parallel")
+                git(self.repo, "stash", "push", "-m", "parallel")
+                parallel.append(git(self.repo, "rev-parse", "refs/stash").stdout.strip())
+            return real_git(repo, args, **kwargs)
+
+        with mock.patch.object(rc, "run_git", side_effect=interleave):
+            result = rc.execute_clean(
+                report["snapshot_path"], str(item["id"]), False, "fallback", str(self.tmp_root / "backups")
+            )
+        self.assertEqual(len(parallel), 1)
+        self.assertEqual(git(self.repo, "stash", "list", "--format=%H").stdout.splitlines(), [parallel[0], approved])
+        self.assertEqual(result["summary"]["failed"], 1)
+        self.assertEqual(result["summary"]["cleaned"], 0)
+        self.assertIn(parallel[0], result["failed"][0]["error"])
+        self.assertEqual(result["recovery"]["stashes"], [])
 
     def test_code_sync_agent_review_handoff_blocks_post_review_parallel_edit_branch_switch_and_head_move(self) -> None:
         git(self.repo, "checkout", "-b", "feat/port")

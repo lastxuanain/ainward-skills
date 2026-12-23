@@ -68,7 +68,8 @@ items and clear user confirmation.
      `<base_branch>` (Git ancestor)—patch-equivalent (`git cherry`) unmerged
      branches and worktrees mounting them route to `🟡` with `commits_ahead` /
      `diff_stat` previews for semantic verification; compares worktree
-     non-cache ignored files (e.g. `.env`) by SHA-256 against kept reference
+     non-cache ignored files and `.env*` even under ignored cache directories
+     by SHA-256 against kept reference
      worktrees (byte-identical copies stay `🟢`, unique/modified files,
      initialized submodules, or non-sparse `skip-worktree` /
      `assume-unchanged` index flags route to `🟡`); classifies stashes as `🟢`
@@ -135,8 +136,11 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
    (using targeted `git worktree remove` without `--force` or global
    `git worktree prune`), moves deleted scratch/temp files to OS Trash (or
    `~/.local/share/repo-clean-trash/<repo>/<ts>/` when no OS Trash tool is
-   available), resolves stashes dynamically by OID in descending order, and
+   available), resolves each stash by OID immediately before dropping it, and
    executes strictly in `Worktrees → Branches → Stashes → Scratch/Temp` order.
+   If Git reports dropping an unexpected OID, the script attempts to restore it
+   to the top of the stash list and stops further drops. Report the actual OID
+   and restoration status from `failed`. Do not retry by stash number.
 2. **Receipt**: summarize `summary.cleaned` counts + freed space, report any
    `skipped` (e.g. `drifted`) or `failed` items transparently, list
    `retained_yellow` items, and print the copy-pasteable `recovery` block

@@ -14,13 +14,14 @@ Subcommands:
             isolated sibling worktree `../<repo>-sync-<sanitized-target>`.
   snapshot  Read-only state seal before user confirmation or `/agent-review`.
             Verifies target branch, expected HEAD, strict allowlist, computes
-            content + staged-index SHA-256 digests, surfaces any unique ignored
-            files, and writes a 0600 snapshot JSON in OS temp storage.
+            content + staged-index SHA-256 digests, previews the exact Git tree
+            in temporary storage, and records ignored-file blockers in a 0600 snapshot.
   finish    After explicit user confirmation, re-verifies branch, HEAD, marker,
             strict allowlist, content + index fingerprint, absence of
             skip-worktree/assume-unchanged flags, and absence of unique or
             unverifiable Git-ignored files against `--snapshot` BEFORE
-            staging/committing on `<target>`, verifies the actual committed
+            staging on `<target>`, compares the locked index to the reviewed
+            tree before committing, verifies the actual committed
             tree/files and post-commit worktree cleanliness/ignored files
             after Git hooks run, then removes only the temp worktree cleanly
             without `--force` or global `worktree prune`.
@@ -34,17 +35,19 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from contextlib import contextmanager
+from typing import Any, BinaryIO, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 SCHEMA_VERSION = 1
 MARKER_FILENAME = "ainward-code-sync.json"
 MARKER_SCHEMA_VERSION = 1
-SNAPSHOT_SCHEMA_VERSION = 1
+SNAPSHOT_SCHEMA_VERSION = 2
 STALE_SNAPSHOT_MAX_AGE_SECONDS = 86400
 MAX_IGNORED_DIR_WALK_FILES = 500
 
@@ -105,6 +108,7 @@ def run_git(
     binary: bool = False,
     no_optional_locks: bool = True,
     input_bytes: Optional[bytes] = None,
+    env: Optional[Dict[str, str]] = None,
 ) -> subprocess.CompletedProcess:
     cmd = ["git"]
     if no_optional_locks:
@@ -112,6 +116,7 @@ def run_git(
     cmd.extend(["-C", repo, *args])
     proc = subprocess.run(
         cmd,
+        env=env,
         input=input_bytes,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
@@ -176,6 +181,8 @@ def is_regenerable_cache_path(relpath: str) -> bool:
     if not norm:
         return False
     parts = norm.split("/")
+    if parts[-1].startswith(".env"):
+        return False
     for part in parts:
         if part in REGENERABLE_CACHE_DIRS:
             return True
@@ -607,6 +614,27 @@ def inspect_worktree_ignored_files(
                     unverifiable = True
                     unverifiable_reasons.append(f"cannot scan ignored dir {cur_rel}: {exc}")
 
+    # --ignored=matching may report just "dist/" (or an ignored parent
+    # containing a cache). Ask Git for env files without hashing build output.
+    if any(path.endswith("/") for path in ignored_relpaths):
+        env_files = run_git(
+            wt_path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":(glob)**/.env*"],
+            binary=True,
+        )
+        if env_files.returncode != 0 or env_files.stderr.strip():
+            unverifiable = True
+            unverifiable_reasons.append("cannot enumerate ignored .env files: " + os.fsdecode(env_files.stderr).strip())
+        else:
+            for raw in env_files.stdout.split(b"\x00"):
+                if not raw:
+                    continue
+                rel = os.fsdecode(raw)
+                if rel != normalize_relpath(rel):
+                    unverifiable = True
+                    unverifiable_reasons.append(f"ambiguous ignored path: {rel}")
+                    continue
+                evaluate_file(rel, os.path.join(wt_path, rel))
+
     identical.sort(key=lambda x: x["path"])
     unique.sort(key=lambda x: x["path"])
     return {
@@ -615,6 +643,12 @@ def inspect_worktree_ignored_files(
         "unverifiable_ignored": unverifiable,
         "unverifiable_reasons": unverifiable_reasons,
     }
+
+
+def cached_diff(wt_path: str, env: Optional[Dict[str, str]] = None) -> bytes:
+    return run_git(
+        wt_path, ["diff", "--cached", "--raw", "--no-abbrev", "-z"], check=True, binary=True, env=env
+    ).stdout
 
 
 def compute_dirty_state(
@@ -671,10 +705,10 @@ def compute_dirty_state(
         file_digests[rel] = entry_digest
         overall.update(f"{rel}\x00{entry_digest}\n".encode("utf-8", "surrogateescape"))
 
-    cached = run_git(wt_path, ["diff", "--cached", "--raw", "-z"], check=True, binary=True)
-    cached_sha = hashlib.sha256(cached.stdout).hexdigest()
+    cached = cached_diff(wt_path)
+    cached_sha = hashlib.sha256(cached).hexdigest()
     overall.update(b"__CACHED__\x00")
-    overall.update(cached.stdout)
+    overall.update(cached)
     return overall.hexdigest(), file_digests, cached_sha
 
 
@@ -1119,6 +1153,107 @@ def enforce_allowlist(live_dirty: Sequence[Dict[str, str]], requested_files: Seq
         )
 
 
+def managed_index_path(wt: str) -> str:
+    git_dir = resolve_worktree_git_dir(wt)
+    raw = run_git(wt, ["rev-parse", "--git-path", "index"], check=True).stdout.rstrip("\n")
+    path = os.path.abspath(os.path.join(wt, raw))
+    if not git_dir or path != os.path.join(git_dir, "index") or os.path.islink(path):
+        raise CodeSyncError("Refusing a redirected worktree index", error_code="invalid_index")
+    return path
+
+
+def copy_index(source_path: str, output: BinaryIO) -> None:
+    # Git uses the index timestamp to detect same-size changes within one
+    # clock tick. A newer copy could incorrectly mark a changed file clean.
+    with open(source_path, "rb") as source:
+        info = os.fstat(source.fileno())
+        shutil.copyfileobj(source, output)
+    output.flush()
+    os.fchmod(output.fileno(), stat.S_IMODE(info.st_mode))
+    os.utime(output.fileno(), ns=(info.st_atime_ns, info.st_mtime_ns))
+
+
+def stage_and_write_tree(wt: str, dirty: Sequence[Dict[str, str]], env: Dict[str, str], *, preview: bool) -> str:
+    """Use identical Git staging semantics for the isolated preview and the real index."""
+    options = ["-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false"] if preview else []
+    # Includes untracked (??) and unstaged changes, excludes staged-only renames/deletions.
+    paths = sorted({e["path"] for e in dirty if e["code"][1] != " "})
+    if paths:
+        run_git(wt, [*options, "add", "-A", "--", *paths], check=True, env=dict(env, GIT_LITERAL_PATHSPECS="1"))
+    return run_git(wt, [*options, "write-tree"], check=True, env=env).stdout.strip()
+
+
+def tree_changes(wt: str, base: str, tree: str, env: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Keep full mode/blob changes for diagnostics after the preview objects are discarded."""
+    raw = run_git(
+        wt, ["diff-tree", "--no-commit-id", "--no-renames", "--no-abbrev", "--raw", "-r", "-z", base, tree],
+        binary=True, check=True, env=env,
+    ).stdout
+    # With renames disabled, each record is a NUL-separated header and path.
+    fields = raw.split(b"\x00")
+    return {os.fsdecode(path): header.decode("ascii") for header, path in zip(fields[::2], fields[1::2])}
+
+
+def preview_commit_tree(wt: str, head: str, dirty: Sequence[Dict[str, str]]) -> Tuple[str, Dict[str, str]]:
+    """Seal what Git would commit without writing the worktree index or repository objects."""
+    index_path = managed_index_path(wt)
+    objects_path = run_git(wt, ["rev-parse", "--git-path", "objects"], check=True).stdout.rstrip("\n")
+    with tempfile.TemporaryDirectory(prefix="code-sync-preview-") as tmp:
+        index = os.path.join(tmp, "index")
+        objects = os.path.join(tmp, "objects")
+        try:
+            with open(index, "xb") as output:
+                copy_index(index_path, output)
+            os.mkdir(objects)
+        except OSError as exc:
+            raise CodeSyncError(f"Cannot prepare isolated index: {exc}", error_code="preview_failed") from exc
+        # Quote the alternate so a colon in the repository path cannot split it.
+        alternate = json.dumps(os.path.join(wt, objects_path), ensure_ascii=False)
+        existing = os.environ.get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+        env = dict(
+            os.environ, GIT_INDEX_FILE=index, GIT_OBJECT_DIRECTORY=objects,
+            GIT_ALTERNATE_OBJECT_DIRECTORIES=alternate + (os.pathsep + existing if existing else ""),
+        )
+        tree = stage_and_write_tree(wt, dirty, env, preview=True)
+        return tree, tree_changes(wt, head, tree, env)
+
+
+@contextmanager
+def locked_commit_index(wt: str) -> Iterator[Dict[str, str]]:
+    """Use Git's exclusive index.lock convention across add, verification and commit.
+
+    Git updates the lock copy via GIT_INDEX_FILE, including inside hooks. Publish
+    it only after a successful commit. Never steal or unlink another writer's lock.
+    """
+    index = managed_index_path(wt)
+    lock = index + ".lock"
+    try:
+        output = open(lock, "xb")
+    except OSError as exc:
+        raise CodeSyncError(f"Cannot lock worktree index: {exc}", error_code="index_locked") from exc
+    try:
+        with output:
+            copy_index(index, output)
+        yield dict(os.environ, GIT_INDEX_FILE=lock)
+    except BaseException as exc:
+        try:
+            os.unlink(lock)
+        except FileNotFoundError:
+            pass
+        if isinstance(exc, OSError):
+            raise CodeSyncError(f"Could not prepare commit index: {exc}", error_code="index_failed") from exc
+        raise
+    try:
+        os.replace(lock, index)
+    except OSError as exc:
+        # HEAD already advanced. Keep the candidate index for manual recovery.
+        sha = run_git(wt, ["rev-parse", "HEAD"]).stdout.strip()
+        raise CodeSyncError(
+            f"Committed {sha} but could not publish the index: {exc}", error_code="post_commit_index_failed",
+            details={"worktree": wt, "commit_sha": sha, "index_lock": lock},
+        ) from exc
+
+
 def cmd_snapshot(
     repo_arg: str,
     worktree_arg: str,
@@ -1165,7 +1300,7 @@ def cmd_snapshot(
 
     requested_files = parse_allowlist_paths(wt_real, files_csv.split(","))
     index_special_flags = detect_index_special_flags(wt_real)
-    live_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
+    live_dirty = get_dirty_files(wt_real)
     enforce_allowlist(live_dirty, requested_files)
     if not live_dirty:
         raise CodeSyncError(
@@ -1174,6 +1309,11 @@ def cmd_snapshot(
         )
 
     dirty_digest, file_digests, cached_diff_sha256 = compute_dirty_state(wt_real, live_dirty)
+    reviewed_tree, reviewed_changes = preview_commit_tree(wt_real, live_head, live_dirty)
+    # Refuse a preview assembled across two different versions of the working tree.
+    verified_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
+    if compute_dirty_state(wt_real, verified_dirty)[0] != dirty_digest:
+        raise CodeSyncError("Temp worktree changed while taking snapshot", error_code="content_drifted")
     ignored_info = inspect_worktree_ignored_files(wt_real, ignored_paths, get_reference_worktrees(ctx, wt_real))
 
     now = time.time()
@@ -1201,6 +1341,8 @@ def cmd_snapshot(
         "worktree": wt_real,
         "target_branch": target,
         "expected_head": live_head,
+        "reviewed_tree": reviewed_tree,
+        "reviewed_changes": reviewed_changes,
         "marker_present": marker_state == "valid",
         "marker_sha256": marker_sha256,
         "files": requested_files,
@@ -1258,12 +1400,14 @@ def load_finish_snapshot(snapshot_path: str) -> Dict[str, Any]:
         or not isinstance(repo_meta.get("git_common_dir"), str)
     ):
         raise CodeSyncError("Snapshot missing required repo metadata", error_code="invalid_snapshot")
-    for req_str in ("worktree", "target_branch", "expected_head", "dirty_digest", "cached_diff_sha256"):
+    for req_str in ("worktree", "target_branch", "expected_head", "reviewed_tree", "dirty_digest", "cached_diff_sha256"):
         val = snap.get(req_str)
         if not isinstance(val, str) or not val.strip():
             raise CodeSyncError(f"Snapshot missing required field '{req_str}'", error_code="invalid_snapshot")
     if not isinstance(snap.get("files"), list) or not isinstance(snap.get("file_digests"), dict):
         raise CodeSyncError("Snapshot missing required files or file_digests", error_code="invalid_snapshot")
+    if not isinstance(snap.get("reviewed_changes"), dict):
+        raise CodeSyncError("Snapshot missing reviewed changes", error_code="invalid_snapshot")
     if not isinstance(snap.get("marker_present"), bool):
         raise CodeSyncError("Snapshot missing required marker_present boolean", error_code="invalid_snapshot")
     if snap["marker_present"] and (not isinstance(snap.get("marker_sha256"), str) or not snap["marker_sha256"]):
@@ -1389,28 +1533,41 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
             details={"unique_ignored_files": u_paths, "worktree": wt_real},
         )
 
-    paths_to_stage: List[str] = []
-    for entry in live_dirty:
-        if entry["code"] == "??" or entry["code"][1] != " ":
-            p = entry["path"]
-            if p not in paths_to_stage:
-                paths_to_stage.append(p)
-    if paths_to_stage:
-        run_git(wt_real, ["add", "-A", "--", *paths_to_stage], check=True)
-    staged_check = run_git(wt_real, ["diff", "--cached", "--quiet"])
-    if staged_check.returncode == 0:
+    expected_head = snap["expected_head"]
+    expected_tree = snap["reviewed_tree"]
+    if not snap["reviewed_changes"]:
         raise CodeSyncError("Nothing staged for the requested --files; refusing empty commit", error_code="nothing_to_commit")
 
-    expected_head = snap["expected_head"]
-    expected_tree = run_git(wt_real, ["write-tree"], check=True).stdout.strip()
+    with locked_commit_index(wt_real) as env:
+        # Another writer may have staged same-path changes during ignored-file inspection.
+        if hashlib.sha256(cached_diff(wt_real, env)).hexdigest() != snap["cached_diff_sha256"]:
+            raise CodeSyncError("Index changed before staging", error_code="content_drifted", details={"index_drifted": True})
+        staged_tree = stage_and_write_tree(wt_real, live_dirty, env, preview=False)
+        if staged_tree != expected_tree:
+            staged = tree_changes(wt_real, expected_head, staged_tree)
+            reviewed = snap["reviewed_changes"]
+            paths = sorted(p for p in staged.keys() | reviewed.keys() if staged.get(p) != reviewed.get(p))
+            raise CodeSyncError(
+                "Staged tree differs from reviewed snapshot, refusing to commit: " + ", ".join(paths),
+                error_code="content_drifted",
+                details={
+                    "drifted_files": paths, "expected_tree": expected_tree, "staged_tree": staged_tree,
+                    "index_drifted": True, "worktree": wt_real,
+                },
+            )
 
-    commit_proc = run_git(wt_real, ["commit", "-m", message])
-    if commit_proc.returncode != 0:
-        raise CodeSyncError(
-            f"git commit failed: {commit_proc.stderr.strip()}",
-            error_code="commit_failed",
-            details={"worktree": wt_real, "branch": expected_branch, "git_stderr": commit_proc.stderr.strip()},
-        )
+        branch = run_git(wt_real, ["symbolic-ref", "--quiet", "--short", "HEAD"]).stdout.strip()
+        if branch != expected_branch:
+            raise CodeSyncError("Temp worktree branch changed while staging", error_code="branch_drifted")
+        if run_git(wt_real, ["rev-parse", "--verify", "HEAD"], check=True).stdout.strip() != expected_head:
+            raise CodeSyncError("Temp worktree HEAD changed while staging", error_code="head_drifted")
+        commit_proc = run_git(wt_real, ["commit", "-m", message], env=env)
+        if commit_proc.returncode != 0:
+            raise CodeSyncError(
+                f"git commit failed: {commit_proc.stderr.strip()}",
+                error_code="commit_failed",
+                details={"worktree": wt_real, "branch": expected_branch, "git_stderr": commit_proc.stderr.strip()},
+            )
 
     # Post-commit verification (keep hooks enabled, never auto-reset, preserve temp worktree on any deviation).
     post_branch_proc = run_git(wt_real, ["symbolic-ref", "--quiet", "--short", "HEAD"])

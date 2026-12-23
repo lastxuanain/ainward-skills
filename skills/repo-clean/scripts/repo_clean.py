@@ -504,6 +504,8 @@ def is_regenerable_cache_path(relpath: str) -> bool:
     if not norm:
         return False
     parts = norm.split("/")
+    if parts[-1].startswith(".env"):
+        return False
     for part in parts:
         if part in REGENERABLE_CACHE_DIRS:
             return True
@@ -522,7 +524,7 @@ def is_protected_persistent_path(relpath: str) -> bool:
         return True
     parts = norm.split("/")
     base = parts[-1]
-    if base == ".env" or base.startswith(".env."):
+    if base.startswith(".env"):
         return True
     if norm in PERSISTENT_AI_CONFIG_EXACT or base in PERSISTENT_AI_CONFIG_EXACT:
         return True
@@ -680,6 +682,27 @@ def inspect_worktree_ignored_files(
                 except OSError as exc:
                     unverifiable = True
                     unverifiable_reasons.append(f"cannot scan ignored dir {cur_rel}: {exc}")
+
+    # --ignored=matching may report just "dist/" (or an ignored parent
+    # containing a cache). Ask Git for env files without hashing build output.
+    if any(path.endswith("/") for path in ignored_relpaths):
+        env_files = run_git(
+            wt_path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":(glob)**/.env*"],
+            binary=True,
+        )
+        if env_files.returncode != 0 or env_files.stderr.strip():
+            unverifiable = True
+            unverifiable_reasons.append("cannot enumerate ignored .env files: " + os.fsdecode(env_files.stderr).strip())
+        else:
+            for raw in env_files.stdout.split(b"\x00"):
+                if not raw:
+                    continue
+                rel = os.fsdecode(raw)
+                if rel != normalize_relpath(rel):
+                    unverifiable = True
+                    unverifiable_reasons.append(f"ambiguous ignored path: {rel}")
+                    continue
+                evaluate_file(rel, os.path.join(wt_path, rel))
 
     identical.sort(key=lambda x: x["path"])
     unique.sort(key=lambda x: x["path"])
@@ -1406,6 +1429,44 @@ def list_stashes_live(repo: str) -> List[Dict[str, Any]]:
             }
         )
     return stashes
+
+
+def drop_stash_by_oid(repo: str, oid: str, *, dry_run: bool = False) -> Tuple[Optional[str], Optional[str]]:
+    """Return the verified selector or a skip reason. Never reuse a previous drop's positions."""
+    live = run_git(repo, ["stash", "list", "--format=%H"], check=True).stdout.splitlines()
+    if oid not in live:
+        return None, "already_gone"
+    if live.count(oid) != 1:
+        return None, "drifted: ambiguous duplicate stash OID"
+    selector = f"stash@{{{live.index(oid)}}}"
+    if dry_run:
+        return selector, None
+
+    current = run_git(repo, ["rev-parse", "--verify", "--quiet", selector])
+    if current.returncode or current.stdout.strip() != oid:
+        return None, "drifted: stash position changed before drop"
+
+    # Git accepts a reflog selector, not an expected OID. An independent push
+    # can still race the final lookup. Check Git's actual drop receipt before
+    # crediting the selection, and put an unexpected object back immediately.
+    drop = run_git(repo, ["stash", "drop", selector], check=True)
+    reported = re.findall(r"(?<![0-9a-f])(?:[0-9a-f]{40}|[0-9a-f]{64})(?![0-9a-f])", drop.stdout)
+    if len(reported) != 1:
+        raise RepoCleanError(f"Cannot verify dropped stash for {selector} (expected {oid}): {drop.stdout.strip()}")
+    actual = reported[0]
+    if actual != oid:
+        subject = run_git(repo, ["show", "-s", "--format=%s", actual]).stdout.strip()
+        restore = run_git(repo, ["stash", "store", "-m", subject or "repo-clean recovery", actual])
+        restored = run_git(repo, ["stash", "list", "--format=%H"])
+        if restore.returncode or restored.returncode or actual not in restored.stdout.splitlines():
+            raise RepoCleanError(
+                f"Stash changed during drop of {oid}. Could not verify restoration of {actual}. "
+                f"Check the stash list and recover with git stash store {actual} if missing. {restore.stderr.strip()}"
+            )
+        raise RepoCleanError(f"Stash changed during drop of {oid}. Restored unexpected stash {actual} to the top.")
+    if oid in run_git(repo, ["stash", "list", "--format=%H"], check=True).stdout.splitlines():
+        raise RepoCleanError(f"Stash {oid} is still present after drop of {selector}. Inspect the stash list.")
+    return selector, None
 
 
 def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dict[str, Any]]:
@@ -2422,6 +2483,7 @@ def execute_clean(
         "trashed_files": [],
     }
     protected_stash_oids: Set[str] = set()
+    stop_drops = False
     removed_worktree_paths: Set[str] = set()
 
     # Phase 1: Worktrees
@@ -2528,16 +2590,23 @@ def execute_clean(
             backup_oid: Optional[str] = None
             if fp["is_dirty"]:
                 label = fp["branch"] or os.path.basename(wt_path)
+                # refs/stash is shared. A parallel push can take its place even
+                # before we read the result of our own backup.
+                backup_tag = f"[repo-clean-{os.urandom(8).hex()}]"
                 st_proc = run_git(
                     wt_path,
-                    ["stash", "push", "--include-untracked", "-m", f"repo-clean backup: {label}"],
+                    ["stash", "push", "--include-untracked", "-m", f"repo-clean backup: {label} {backup_tag}"],
                 )
                 if st_proc.returncode != 0:
                     cleanup_durable_backups(backup_created_files, backup_created_dirs)
                     failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": f"backup stash failed: {st_proc.stderr.strip()}"})
                     continue
-                oid_proc = run_git(repo, ["rev-parse", "--verify", "refs/stash"], check=True)
-                backup_oid = oid_proc.stdout.strip()
+                matches = [st["oid"] for st in list_stashes_live(repo) if backup_tag in st["subject"]]
+                if len(matches) != 1:
+                    stop_drops = True
+                    cleanup_durable_backups(backup_created_files, backup_created_dirs)
+                    raise RepoCleanError(f"Cannot identify backup stash {backup_tag}. Worktree retained, inspect git stash list.")
+                backup_oid = matches[0]
                 protected_stash_oids.add(backup_oid)
 
             # 1c. Remove worktree cleanly without --force or global `worktree prune`.
@@ -2551,11 +2620,16 @@ def execute_clean(
                     if apply_proc.returncode != 0:
                         apply_proc = run_git(wt_path, ["stash", "apply", backup_oid])
                     if apply_proc.returncode == 0:
-                        top_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", "refs/stash"])
-                        if top_proc.returncode == 0 and top_proc.stdout.strip() == backup_oid:
-                            run_git(repo, ["stash", "drop", "stash@{0}"])
+                        try:
+                            dropped, reason = (None, "previous stash drop failed") if stop_drops else drop_stash_by_oid(repo, backup_oid)
+                        except RepoCleanError as exc:
+                            stop_drops = True
+                            dropped, reason = None, str(exc)
+                        if dropped:
                             protected_stash_oids.discard(backup_oid)
                             rollback_note = " (restored working tree edits cleanly)"
+                        else:
+                            rollback_note = f" (restored edits, skipped dropping backup {backup_oid}: {reason})"
                     else:
                         recovery["worktree_backup_stashes"].append(
                             {
@@ -2687,37 +2761,28 @@ def execute_clean(
             }
         )
 
-    # Phase 3: Stashes (dynamically re-resolved by OID AFTER Phase 1 backup stashes,
-    # dropped strictly in descending live index order!)
+    # Phase 3: use the initial order only for scheduling. Other worktrees
+    # share refs/stash and may push or drop entries between any two operations.
     if selected_stashes:
-        live_stashes = list_stashes_live(repo)
-        live_by_oid: Dict[str, List[Dict[str, Any]]] = {}
-        for st in live_stashes:
-            live_by_oid.setdefault(st["oid"], []).append(st)
-
-        resolved_stashes: List[Tuple[int, Dict[str, Any], str]] = []
+        order = {st["oid"]: st["index"] for st in list_stashes_live(repo)}
+        selected_stashes.sort(key=lambda it: order.get(it["fingerprint"]["oid"], -1), reverse=True)
         for it in selected_stashes:
             oid = it["fingerprint"]["oid"]
+            if stop_drops:
+                skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": "previous stash drop failed"})
+                continue
             if oid in protected_stash_oids:
                 skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": "protected: backup stash created in this run"})
                 continue
-            matches = live_by_oid.get(oid)
-            if not matches:
-                skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": "already_gone"})
+            try:
+                sel, reason = drop_stash_by_oid(repo, oid, dry_run=dry_run)
+            except RepoCleanError as exc:
+                failed.append({"id": it["id"], "category": "stash", "name": it["name"], "oid": oid, "error": str(exc)})
+                stop_drops = True
                 continue
-            # Pop the highest index match if duplicate OIDs ever existed.
-            live_entry = matches.pop()
-            resolved_stashes.append((live_entry["index"], it, oid))
-
-        # Descending live index order prevents index shifting during drops!
-        resolved_stashes.sort(key=lambda t: t[0], reverse=True)
-        for live_idx, it, oid in resolved_stashes:
-            sel = f"stash@{{{live_idx}}}"
-            if not dry_run:
-                drop_proc = run_git(repo, ["stash", "drop", sel])
-                if drop_proc.returncode != 0:
-                    failed.append({"id": it["id"], "category": "stash", "name": sel, "oid": oid, "error": drop_proc.stderr.strip()})
-                    continue
+            if not sel:
+                skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": reason})
+                continue
             recovery["stashes"].append(f"git stash apply {oid}")
             cleaned.append(
                 {

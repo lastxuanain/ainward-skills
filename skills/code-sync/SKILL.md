@@ -155,37 +155,44 @@ and verification.
    - Closing gate: stop with no question card when both `created_temp_worktree`
      and `reused_temp_worktree` are `false`. When either is `true`, first seal
      the exact temp-worktree state into an OS-temp `0600` snapshot (verifying
-     branch, `base_sha`, allowlisted file/index SHA-256 digests, and surfacing
-     any `index_special_flags` or `unique_ignored_files`):
+     branch, `base_sha`, allowlisted file/index SHA-256 digests and the Git tree
+     previewed in an isolated index. Ignored `.env*` files count even under
+     cache directories such as `build/` or `dist/`).
      ```bash
      python3 "<skill-dir>/scripts/code_sync.py" snapshot --repo "<cwd>" --worktree "<landing_path>" --target "<target>" --base-sha "<base_sha>" --files "<csv-synced-files>"
      ```
-     If `index_special_flags`, `unique_ignored_files`, or `unverifiable_ignored`
-     is reported, note the paths in the summary (`finish` refuses before commit
-     while they exist).
-     Then open one `ask_question` card:
-     - `(Recommended) Commit synced files on <target> and remove temporary worktree`
-     - *(Include when non-trivial semantic rewrites occurred or temp-worktree
-       checks were skipped)* `Run /agent-review on <landing_path> before committing`
-     - `Keep uncommitted changes and temporary worktree for manual inspection`
+     Use the snapshot's `can_finish` value to build one `ask_question` card.
+     - **`can_finish: true`** — put `(Recommended) Commit synced files on <target> and remove temporary worktree`
+       first. Also offer `Keep uncommitted changes and temporary worktree for manual inspection`.
+     - **`can_finish: false`** — name the blocking paths and reasons from
+       `index_special_flags`, `unique_ignored_files` or `unverifiable_reasons`.
+       Put `(Recommended) Keep uncommitted changes and temporary worktree for manual inspection`
+       first. Offer read-only help investigating the blockers. Omit commit and
+       cleanup. Do not run `finish` or clear flags or files to unblock it.
+     - For either case, include `Run /agent-review on <landing_path> before committing`
+       when non-trivial semantic rewrites occurred or temp-worktree checks were skipped.
+       If the snapshot is missing or invalid, stop and report the error.
      *(If `Run /agent-review` is chosen, dispatch `/agent-review` against
      `Target Workspace: <landing_path>` with only objective synced scope and
      target goal—stripping porting rationale. If review passes with no edits,
-     re-present the commit/keep gate and reuse the **same pre-review**
+     reapply the same `can_finish` rule and reuse the **same pre-review**
      `<snapshot_path>` without re-running `snapshot`. If user-approved fixes
      are applied inside `<landing_path>`, update the synced file list if
      companion files were touched and take a fresh `snapshot` before any
-     re-review or final commit gate. Once commit is confirmed, run the
-     snapshot-verified commit & cleanup script and report `commit_sha` and the
+     re-review or final commit gate. Only after `can_finish: true` and explicit
+     commit confirmation, run `finish`, which locks the worktree index through
+     staging and commit, and checks the staged tree against the reviewed tree.
+     If the index is already locked, stop and leave the lock intact.
+     Report `commit_sha` and the
      actual `committed_files`—if `finish` refuses due to pre-commit drift/flags
      (`branch_drifted`, `head_drifted`, `content_drifted`, `marker_drifted`,
      `index_special_flags`, `unique_ignored_files`, `unverifiable_ignored_files`)
      or post-commit hook side effects (`commit_scope_mismatch`,
-     `commit_tree_drifted`, `post_commit_head_unexpected`,
+     `commit_tree_drifted`, `post_commit_head_unexpected`, `post_commit_index_failed`,
      `post_commit_worktree_dirty`, `post_commit_index_special_flags`,
      `post_commit_unique_ignored_files`, `post_commit_unverifiable_ignored_files`),
-     stop immediately and report the exact paths, real commit SHA, and recovery
-     command without auto-re-running `snapshot`, auto-resetting, deleting files,
+     stop immediately and report the exact paths, real commit SHA and recovery
+     command when available, without auto-re-running `snapshot`, auto-resetting, deleting files,
      or falling back to raw `git commit`:)*
      ```bash
      python3 "<skill-dir>/scripts/code_sync.py" finish --snapshot "<snapshot_path>" --message "<commit-msg>"
