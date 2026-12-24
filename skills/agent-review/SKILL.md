@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.5.1"
+  version: "2.5.2"
 ---
 
 # Agent Review (全链路独立代码审查)
@@ -38,10 +38,13 @@ confirmed defects in plain language with clickable code links.
 
 ### 1. Spawn an Isolated Reviewer Subagent
 
-Prefer an agent type with no file-edit tools so read-only is host-enforced when
-possible; where shell reads require write-enabled tooling, enforce read-only via
-the reviewer charter ([references/reviewer-charter.md](references/reviewer-charter.md))
-plus `git status` before/after checks.
+Always start a **fresh, unforked subagent with no inherited parent conversation
+history** (never `fork` or `resume` prior turns—otherwise the reviewer inherits
+the author's implementation rationale and confirmation bias). Prefer an agent
+type with no file-edit tools so read-only is host-enforced when possible; where
+shell reads require write-enabled tooling, enforce read-only via the reviewer
+charter ([references/reviewer-charter.md](references/reviewer-charter.md)) plus
+`git status` before/after checks.
 
 **Lazy-load charter rule**: pre-registered host adapters below already embed
 `references/reviewer-charter.md`—when dispatching them, pass **only** the
@@ -67,7 +70,8 @@ unregistered/generic subagent or single-session review.
   call `invoke_subagent` with `Workspace` unset / `"inherit"` so any sibling
   `<Target Workspace>` worktree stays readable via `read_file` and
   `git -C <Target Workspace>`.
-- **Claude Code**: spawn via the `Agent` tool. Prefer the pre-registered
+- **Claude Code**: spawn a fresh subagent via the `Agent` tool (never `resume`
+  an existing session). Prefer the pre-registered
   read-only reviewer subagent—`ainward-skills:agent-review` when installed via
   the plugin (`.claude-plugin/plugin.json` → `hosts/claude/agents/agent-review.md`),
   or `agent-review` when linked into `~/.claude/agents/agent-review.md` (both
@@ -78,8 +82,11 @@ unregistered/generic subagent or single-session review.
   Dispatch Packet and the charter.
 - **Codex**: prefer the pre-registered `agent-review` custom subagent
   (`~/.codex/agents/agent-review.toml`, running under OS-level
-  `sandbox_mode = "read-only"`) via `spawn_agent`, passing only the Dispatch
-  Packet. Otherwise read `references/reviewer-charter.md` and spawn a fresh
+  `sandbox_mode = "read-only"`) via `spawn_agent`, explicitly disabling parent
+  history inheritance (`fork_turns: "none"` in Multi-Agent V2, or
+  `fork_context: false` in V1) and passing only the Dispatch Packet. Otherwise
+  read `references/reviewer-charter.md` and call `spawn_agent` with the same
+  no-history flag (`fork_turns: "none"` / `fork_context: false`) on a fresh
   read-only subagent (`explorer` or default) with both the Dispatch Packet and
   the charter.
 - **OpenCode**: prefer the pre-registered `agent-review` subagent
@@ -92,11 +99,11 @@ unregistered/generic subagent or single-session review.
   Dispatch Packet. Otherwise read `references/reviewer-charter.md` and spawn a
   fresh read-only subagent with both the Dispatch Packet and the charter.
 - **Other subagent hosts**: prefer any pre-registered read-only `agent-review`
-  subagent passing only the Dispatch Packet; otherwise read
-  `references/reviewer-charter.md` and spawn a fresh subagent (selecting a
-  read-only sandbox/toolset when available) with both the Dispatch Packet and
-  the charter. If the host exposes no subagent spawning in the current mode, use
-  the fallback below.
+  subagent spawned with **no inherited parent conversation history**, passing
+  only the Dispatch Packet; otherwise read `references/reviewer-charter.md` and
+  spawn a fresh unforked subagent (selecting a read-only sandbox/toolset when
+  available) with both the Dispatch Packet and the charter. If the host exposes
+  no subagent spawning in the current mode, use the fallback below.
 - **Single-session fallback (no subagent tools)**: prepend
   `> [Single-Session Fallback] Auditing directly from raw diffs and call chains.`
   Read `references/reviewer-charter.md`, discard prior-turn assumptions, and

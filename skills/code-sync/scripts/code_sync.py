@@ -176,23 +176,34 @@ def sha256_path(abs_path: str) -> str:
     return h.hexdigest()
 
 
-def is_regenerable_cache_path(relpath: str) -> bool:
+def is_regenerable_noise_file(relpath: str) -> bool:
     norm = normalize_relpath(relpath).rstrip("/")
     if not norm:
         return False
-    parts = norm.split("/")
-    if parts[-1].startswith(".env"):
+    base = norm.split("/")[-1]
+    if base.startswith(".env"):
         return False
-    for part in parts:
-        if part in REGENERABLE_CACHE_DIRS:
-            return True
-    base = parts[-1]
     if base in REGENERABLE_NOISE_FILES:
         return True
     for suffix in REGENERABLE_NOISE_SUFFIXES:
         if base.endswith(suffix):
             return True
     return False
+
+
+def is_collapsed_regenerable_cache_dir(raw_relpath: str, wt_path: str) -> bool:
+    """True only when Git collapsed an untracked ignored directory whose own name is a cache dir."""
+    norm_raw = normalize_relpath(raw_relpath)
+    if not norm_raw.endswith("/"):
+        return False
+    rel = norm_raw.rstrip("/")
+    if not rel:
+        return False
+    base = rel.split("/")[-1]
+    if base not in REGENERABLE_CACHE_DIRS:
+        return False
+    abs_p = os.path.join(wt_path, rel)
+    return os.path.isdir(abs_p) and not os.path.islink(abs_p)
 
 
 def read_sync_marker_with_meta(wt_path: str, git_common_dir: str) -> Tuple[str, Optional[Dict[str, Any]], Optional[str]]:
@@ -536,7 +547,7 @@ def inspect_worktree_ignored_files(
     def evaluate_file(rel: str, abs_p: str) -> None:
         nonlocal unverifiable
         rel_norm = normalize_relpath(rel)
-        if rel_norm in seen_files or is_regenerable_cache_path(rel_norm):
+        if rel_norm in seen_files or is_regenerable_noise_file(rel_norm):
             return
         seen_files.add(rel_norm)
         try:
@@ -576,8 +587,10 @@ def inspect_worktree_ignored_files(
 
     walked_count = 0
     for raw_rel in ignored_relpaths:
+        if is_collapsed_regenerable_cache_dir(raw_rel, wt_path):
+            continue
         rel = normalize_relpath(raw_rel).rstrip("/")
-        if not rel or is_regenerable_cache_path(rel):
+        if not rel:
             continue
         abs_p = os.path.join(wt_path, rel)
         if not os.path.lexists(abs_p):
@@ -592,9 +605,9 @@ def inspect_worktree_ignored_files(
                     with os.scandir(cur_abs) as it:
                         for entry in it:
                             child_rel = f"{cur_rel}/{entry.name}"
-                            if is_regenerable_cache_path(child_rel):
-                                continue
                             if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                                if is_regenerable_noise_file(child_rel):
+                                    continue
                                 walked_count += 1
                                 if walked_count > MAX_IGNORED_DIR_WALK_FILES:
                                     unverifiable = True
@@ -1153,6 +1166,57 @@ def enforce_allowlist(live_dirty: Sequence[Dict[str, str]], requested_files: Seq
         )
 
 
+def find_ignored_allowlist_paths(
+    wt_path: str,
+    requested_files: Sequence[str],
+    live_dirty: Sequence[Dict[str, str]],
+) -> List[str]:
+    """Return allowlist paths that are untracked and Git-ignored (cannot be staged normally)."""
+    dirty_paths: Set[str] = set()
+    for entry in live_dirty:
+        dirty_paths.add(entry["path"])
+        orig = entry.get("orig_path")
+        if orig:
+            dirty_paths.add(orig)
+    candidates = [p for p in requested_files if p not in dirty_paths]
+    if not candidates:
+        return []
+
+    ignored_found: List[str] = []
+    seen: Set[str] = set()
+    env = dict(os.environ, GIT_LITERAL_PATHSPECS="1")
+    chunk_size = 200
+    for i in range(0, len(candidates), chunk_size):
+        chunk = candidates[i : i + chunk_size]
+        proc = run_git(
+            wt_path,
+            ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *chunk],
+            binary=True,
+            env=env,
+        )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", "replace").strip()
+            raise CodeSyncError(
+                f"Unable to verify whether --files contains Git-ignored paths: {err}",
+                error_code="git_failed",
+            )
+        matched = [
+            normalize_relpath(tok.decode("utf-8", "surrogateescape"))
+            for tok in proc.stdout.split(b"\x00")
+            if tok
+        ]
+        if not matched:
+            continue
+        for req in chunk:
+            req_norm = req.rstrip("/")
+            if not req_norm or req_norm in seen:
+                continue
+            if any(m == req_norm or m.startswith(req_norm + "/") for m in matched):
+                seen.add(req_norm)
+                ignored_found.append(req_norm)
+    return sorted(ignored_found)
+
+
 def managed_index_path(wt: str) -> str:
     git_dir = resolve_worktree_git_dir(wt)
     raw = run_git(wt, ["rev-parse", "--git-path", "index"], check=True).stdout.rstrip("\n")
@@ -1176,10 +1240,16 @@ def copy_index(source_path: str, output: BinaryIO) -> None:
 def stage_and_write_tree(wt: str, dirty: Sequence[Dict[str, str]], env: Dict[str, str], *, preview: bool) -> str:
     """Use identical Git staging semantics for the isolated preview and the real index."""
     options = ["-c", "core.hooksPath=/dev/null", "-c", "core.splitIndex=false"] if preview else []
-    # Includes untracked (??) and unstaged changes, excludes staged-only renames/deletions.
-    paths = sorted({e["path"] for e in dirty if e["code"][1] != " "})
-    if paths:
-        run_git(wt, [*options, "add", "-A", "--", *paths], check=True, env=dict(env, GIT_LITERAL_PATHSPECS="1"))
+    # Stage tracked unstaged edits/deletions with `-u` so tracked files inside ignored dirs
+    # (e.g. `ops/build/tasks.py` when `.gitignore` lists `build/`) stage cleanly without `-f`,
+    # and stage non-ignored untracked files (`??`) with `-A`.
+    literal_env = dict(env, GIT_LITERAL_PATHSPECS="1")
+    tracked_paths = sorted({e["path"] for e in dirty if e["code"] != "??" and e["code"][1] != " "})
+    untracked_paths = sorted({e["path"] for e in dirty if e["code"] == "??"})
+    if tracked_paths:
+        run_git(wt, [*options, "add", "-u", "--", *tracked_paths], check=True, env=literal_env)
+    if untracked_paths:
+        run_git(wt, [*options, "add", "-A", "--", *untracked_paths], check=True, env=literal_env)
     return run_git(wt, [*options, "write-tree"], check=True, env=env).stdout.strip()
 
 
@@ -1302,6 +1372,14 @@ def cmd_snapshot(
     index_special_flags = detect_index_special_flags(wt_real)
     live_dirty = get_dirty_files(wt_real)
     enforce_allowlist(live_dirty, requested_files)
+    ignored_in_allowlist = find_ignored_allowlist_paths(wt_real, requested_files, live_dirty)
+    if ignored_in_allowlist:
+        raise CodeSyncError(
+            "Refusing snapshot: --files includes untracked Git-ignored paths that cannot be staged normally: "
+            + ", ".join(ignored_in_allowlist),
+            error_code="ignored_files_in_allowlist",
+            details={"ignored_files": ignored_in_allowlist, "worktree": wt_real},
+        )
     if not live_dirty:
         raise CodeSyncError(
             "No pending changes for the requested --files; refusing empty snapshot",
@@ -1497,6 +1575,14 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
     # Enforce strict scope allowlist & exact content/index fingerprint before staging/committing.
     live_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
     enforce_allowlist(live_dirty, requested_files)
+    ignored_in_allowlist = find_ignored_allowlist_paths(wt_real, requested_files, live_dirty)
+    if ignored_in_allowlist:
+        raise CodeSyncError(
+            "Refusing to commit: --files includes untracked Git-ignored paths that cannot be staged normally: "
+            + ", ".join(ignored_in_allowlist),
+            error_code="ignored_files_in_allowlist",
+            details={"ignored_files": ignored_in_allowlist, "worktree": wt_real},
+        )
 
     live_dirty_digest, live_file_digests, live_cached_sha = compute_dirty_state(wt_real, live_dirty)
     if live_dirty_digest != snap["dirty_digest"] or live_cached_sha != snap["cached_diff_sha256"]:

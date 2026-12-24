@@ -8,7 +8,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.2"
+  version: "3.2.3"
 ---
 
 # Repo Clean (低心智负担仓库与关联工作区清理)
@@ -68,8 +68,10 @@ items and clear user confirmation.
      `<base_branch>` (Git ancestor)—patch-equivalent (`git cherry`) unmerged
      branches and worktrees mounting them route to `🟡` with `commits_ahead` /
      `diff_stat` previews for semantic verification; compares worktree
-     non-cache ignored files and `.env*` even under ignored cache directories
-     by SHA-256 against kept reference
+     non-cache ignored files (skipping only collapsed pure cache directories
+     and regenerable noise files, so ignored files inside tracked source dirs
+     such as `ops/build/` and `.env*` even under collapsed cache directories
+     are always verified) by SHA-256 against kept reference
      worktrees (byte-identical copies stay `🟢`, unique/modified files,
      initialized submodules, or non-sparse `skip-worktree` /
      `assume-unchanged` index flags route to `🟡`); classifies stashes as `🟢`
@@ -124,7 +126,8 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
    ```bash
    python3 "<skill-dir>/scripts/repo_clean.py" clean --snapshot "<snapshot_path>" --ids "<comma-separated-ids>"
    ```
-   The script re-checks the protection floor, live `<base_branch>` ancestry,
+   The script re-checks the protection floor, live `<base_branch>` ancestry
+   and `🟢` worktree/stash verification bases (`base_sha` / `HEAD`),
    and TOCTOU fingerprints (skipping any item modified by a parallel session
    since `scan` or blocked by submodules or `skip-worktree`/`assume-unchanged`
    index flags), writes durable backups of unique ignored files to
@@ -145,5 +148,8 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
    `skipped` (e.g. `drifted`) or `failed` items transparently, list
    `retained_yellow` items, and print the copy-pasteable `recovery` block
    whenever anything was deleted or backed up (`git branch ...`,
-   `git stash apply ...` for dropped stashes and worktree backups, and the
-   Trash or fallback backup paths).
+   `git stash apply --index ...` for dropped stashes and worktree backups—note
+   that if `--index` reports an index conflict on a diverged branch or `HEAD`,
+   recover via `git stash branch <recovery-branch> <oid>` instead of omitting
+   `--index` so staged-only edits are never lost—and the Trash or fallback
+   backup paths).

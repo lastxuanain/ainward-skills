@@ -966,6 +966,116 @@ class CodeSyncTestCase(unittest.TestCase):
         self.assertFalse(temp_wt.exists())
         self.assertIn("wt-unrelated-prunable", git(self.repo, "worktree", "list", "--porcelain").stdout)
 
+    def test_snapshot_and_finish_reject_ignored_files_in_allowlist_but_allow_tracked_in_cache_dirs(self) -> None:
+        commit_file(self.repo, ".gitignore", ".env\nbuild/\n*.local.yml\ndist/\n", "chore: gitignore")
+        tracked_build = self.repo / "ops" / "build" / "tasks.py"
+        tracked_build.parent.mkdir(parents=True, exist_ok=True)
+        tracked_build.write_text("TASK = 1\n", encoding="utf-8")
+        git(self.repo, "add", "-f", "ops/build/tasks.py")
+        git(self.repo, "commit", "-m", "feat: add ops build tasks")
+        (self.repo / ".env").write_text("SHARED=1\n", encoding="utf-8")
+
+        git(self.repo, "checkout", "-b", "feat/ignored-allowlist")
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        base_sha = prep["base_sha"]
+
+        # 1. Identical .env and collapsed dist/bundle.js are NOT unique blockers, yet passing them in --files must refuse!
+        (temp_wt / ".env").write_text("SHARED=1\n", encoding="utf-8")
+        (temp_wt / "dist").mkdir()
+        (temp_wt / "dist" / "bundle.js").write_text("built\n", encoding="utf-8")
+        (temp_wt / "ops" / "build" / "deploy.local.yml").write_text("local: true\n", encoding="utf-8")
+        (temp_wt / "core.py").write_text("def run():\n    return 20\n", encoding="utf-8")
+
+        err_shared = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py,.env,dist/bundle.js",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-ign-1.json"),
+            expect_rc=1,
+        )
+        self.assertEqual(err_shared["error_code"], "ignored_files_in_allowlist")
+        self.assertEqual(err_shared["details"]["ignored_files"], [".env", "dist/bundle.js"])
+
+        # 2. Listing ONLY an untracked ignored path gives ignored_files_in_allowlist (not nothing_to_commit).
+        git(temp_wt, "checkout", "--", "core.py")
+        err_only_ignored = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "ops/build/deploy.local.yml",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-ign-2.json"),
+            expect_rc=1,
+        )
+        self.assertEqual(err_only_ignored["error_code"], "ignored_files_in_allowlist")
+        self.assertEqual(err_only_ignored["details"]["ignored_files"], ["ops/build/deploy.local.yml"])
+
+        # 3. TOCTOU: allowlist includes a non-existent path matching *.local.yml at snapshot time, created before finish.
+        (temp_wt / "ops" / "build" / "deploy.local.yml").unlink()
+        (temp_wt / "core.py").write_text("def run():\n    return 21\n", encoding="utf-8")
+        snap_race = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py,late.local.yml",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-ign-race.json"),
+        )
+        self.assertTrue(snap_race["can_finish"])
+        (temp_wt / "late.local.yml").write_text("secret: late\n", encoding="utf-8")
+        err_race = run_cli("finish", "--snapshot", snap_race["snapshot_path"], "--message", "feat: race", expect_rc=1)
+        self.assertEqual(err_race["error_code"], "ignored_files_in_allowlist")
+        self.assertEqual(err_race["details"]["ignored_files"], ["late.local.yml"])
+        (temp_wt / "late.local.yml").unlink()
+
+        # 4. Tracked source file inside ops/build/ still snapshots and commits cleanly.
+        git(temp_wt, "checkout", "--", "core.py")
+        (temp_wt / "ops" / "build" / "tasks.py").write_text("TASK = 2\n", encoding="utf-8")
+        snap_ok = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "ops/build/tasks.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-tracked-build.json"),
+        )
+        self.assertTrue(snap_ok["can_finish"])
+        fin = run_cli("finish", "--snapshot", snap_ok["snapshot_path"], "--message", "fix: update build task")
+        self.assertEqual(fin["committed_files"], ["ops/build/tasks.py"])
+        self.assertFalse(temp_wt.exists())
+        self.assertEqual(git(self.repo, "show", "main:ops/build/tasks.py").stdout, "TASK = 2\n")
+
 
 if __name__ == "__main__":
     unittest.main()

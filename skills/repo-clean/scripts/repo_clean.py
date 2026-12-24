@@ -499,23 +499,46 @@ def is_protected_branch_name(
     return False
 
 
-def is_regenerable_cache_path(relpath: str) -> bool:
+def is_regenerable_noise_file(relpath: str) -> bool:
     norm = normalize_relpath(relpath).rstrip("/")
     if not norm:
         return False
-    parts = norm.split("/")
-    if parts[-1].startswith(".env"):
+    base = norm.split("/")[-1]
+    if base.startswith(".env"):
         return False
-    for part in parts:
-        if part in REGENERABLE_CACHE_DIRS:
-            return True
-    base = parts[-1]
     if base in REGENERABLE_NOISE_FILES:
         return True
     for suffix in REGENERABLE_NOISE_SUFFIXES:
         if base.endswith(suffix):
             return True
     return False
+
+
+def is_collapsed_regenerable_cache_dir(raw_relpath: str, wt_path: str) -> bool:
+    """True only when Git collapsed an untracked ignored directory whose own name is a cache dir."""
+    norm_raw = normalize_relpath(raw_relpath)
+    if not norm_raw.endswith("/"):
+        return False
+    rel = norm_raw.rstrip("/")
+    if not rel:
+        return False
+    base = rel.split("/")[-1]
+    if base not in REGENERABLE_CACHE_DIRS:
+        return False
+    abs_p = os.path.join(wt_path, rel)
+    return os.path.isdir(abs_p) and not os.path.islink(abs_p)
+
+
+def is_active_cache_path(relpath: str) -> bool:
+    """Broad fail-safe filter keeping active build/cache trees out of kept-worktree scratch cleanup."""
+    norm = normalize_relpath(relpath).rstrip("/")
+    if not norm:
+        return False
+    parts = norm.split("/")
+    for part in parts:
+        if part in REGENERABLE_CACHE_DIRS:
+            return True
+    return is_regenerable_noise_file(norm)
 
 
 def is_protected_persistent_path(relpath: str) -> bool:
@@ -533,7 +556,7 @@ def is_protected_persistent_path(relpath: str) -> bool:
             return True
     if fnmatch.fnmatch(norm, ".claude/settings*.json"):
         return True
-    if is_regenerable_cache_path(norm):
+    if is_active_cache_path(norm):
         return True
     return False
 
@@ -598,7 +621,7 @@ def inspect_worktree_ignored_files(
     def evaluate_file(rel: str, abs_p: str) -> None:
         nonlocal unverifiable
         rel_norm = normalize_relpath(rel)
-        if rel_norm in seen_files or is_regenerable_cache_path(rel_norm):
+        if rel_norm in seen_files or is_regenerable_noise_file(rel_norm):
             return
         seen_files.add(rel_norm)
         record_mtime(abs_p)
@@ -645,8 +668,10 @@ def inspect_worktree_ignored_files(
 
     walked_count = 0
     for raw_rel in ignored_relpaths:
+        if is_collapsed_regenerable_cache_dir(raw_rel, wt_path):
+            continue
         rel = normalize_relpath(raw_rel).rstrip("/")
-        if not rel or is_regenerable_cache_path(rel):
+        if not rel:
             continue
         abs_p = os.path.join(wt_path, rel)
         if not os.path.lexists(abs_p):
@@ -661,9 +686,9 @@ def inspect_worktree_ignored_files(
                     with os.scandir(cur_abs) as it:
                         for entry in it:
                             child_rel = f"{cur_rel}/{entry.name}"
-                            if is_regenerable_cache_path(child_rel):
-                                continue
                             if entry.is_symlink() or entry.is_file(follow_symlinks=False):
+                                if is_regenerable_noise_file(child_rel):
+                                    continue
                                 walked_count += 1
                                 if walked_count > MAX_IGNORED_DIR_WALK_FILES:
                                     unverifiable = True
@@ -1096,6 +1121,7 @@ def inspect_worktree_state(
         reasons = ["prunable_missing_dir"] if idle else ["prunable_missing_dir", "hot_admin_head"]
         return {
             "zone": zone,
+            "green_basis": "prunable" if zone == "green" else None,
             "idle": idle,
             "min_age_seconds": min_age,
             "size_bytes": 0,
@@ -1182,6 +1208,7 @@ def inspect_worktree_state(
     has_unique_ignored = len(ignored_info["unique_ignored"]) > 0 or ignored_info["unverifiable_ignored"]
 
     reasons: List[str] = []
+    green_basis: Optional[str] = None
     if (
         not is_dirty
         and idle
@@ -1192,10 +1219,13 @@ def inspect_worktree_state(
     ):
         zone = "green"
         if is_code_sync_carrier:
+            green_basis = "code_sync_carrier"
             reasons.append("stale_code_sync_worktree")
         elif detached_at_base:
+            green_basis = "detached_at_base"
             reasons.append("clean_detached_at_base")
         elif b_info and b_info["green_reason"]:
+            green_basis = "mounted_merged"
             reasons.append(f"clean_mounted_{b_info['green_reason']}")
         if ignored_info["identical_ignored"]:
             reasons.append("has_identical_ignored_copies")
@@ -1252,6 +1282,7 @@ def inspect_worktree_state(
 
     return {
         "zone": zone,
+        "green_basis": green_basis,
         "idle": idle,
         "min_age_seconds": min_age,
         "size_bytes": size_bytes,
@@ -1471,11 +1502,11 @@ def drop_stash_by_oid(repo: str, oid: str, *, dry_run: bool = False) -> Tuple[Op
 
 def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dict[str, Any]]:
     repo = ctx["active_worktree"]
-    targets: List[Tuple[str, str]] = []
+    targets: List[Tuple[str, str, str]] = []
     if ctx["base_sha"]:
-        targets.append((ctx["base_branch"] or "base", ctx["base_sha"]))
+        targets.append(("base", ctx["base_branch"] or "base", ctx["base_sha"]))
     if ctx["head_sha"] and ctx["head_sha"] != ctx["base_sha"]:
-        targets.append(("HEAD", ctx["head_sha"]))
+        targets.append(("head", "HEAD", ctx["head_sha"]))
 
     items: List[Dict[str, Any]] = []
     for st in list_stashes_live(repo):
@@ -1498,10 +1529,14 @@ def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dic
             and len(untracked_blobs) == 0
         )
         matched_target: Optional[str] = None
+        matched_target_kind: Optional[str] = None
+        matched_target_sha: Optional[str] = None
         if not empty_stash and tracked_changes is not None and index_changes is not None:
-            for label, t_sha in targets:
+            for kind, label, t_sha in targets:
                 if stash_exact_matches_target(repo, oid, tracked_changes, index_sha, index_changes, untracked_blobs, t_sha):
                     matched_target = label
+                    matched_target_kind = kind
+                    matched_target_sha = t_sha
                     break
 
         reasons: List[str] = []
@@ -1547,6 +1582,11 @@ def scan_stashes(ctx: Dict[str, Any], now: float, idle_seconds: int) -> List[Dic
                 "reasons": reasons,
                 "fingerprint": {
                     "oid": oid,
+                    "zone": zone,
+                    "empty_stash": empty_stash,
+                    "matched_target": matched_target,
+                    "matched_target_kind": matched_target_kind,
+                    "matched_target_sha": matched_target_sha,
                 },
                 "details": {
                     "oid": oid,
@@ -1898,6 +1938,8 @@ def build_scan_result(
             "fingerprint": {
                 "path": wt["path"],
                 "raw_path": wt["raw_path"],
+                "zone": state["zone"],
+                "green_basis": state["green_basis"],
                 "prunable": bool(wt["prunable"] or not wt["exists"]),
                 "head_sha": wt["head"],
                 "branch": wt["branch"],
@@ -2323,6 +2365,28 @@ def verify_worktree_live(
     if live_wt["branch"] != fp["branch"]:
         return False, "drifted: worktree branch changed since scan", None
 
+    if fp.get("zone") == "green" and not fp["prunable"]:
+        green_basis = fp.get("green_basis")
+        live_base_sha = ctx["base_sha"]
+        if green_basis == "detached_at_base":
+            if not live_wt["detached"] or not live_base_sha or live_wt["head"] != live_base_sha:
+                return False, "drifted: detached worktree HEAD is no longer at live base branch", None
+        elif green_basis == "mounted_merged":
+            if (
+                not live_base_sha
+                or not live_wt["head"]
+                or run_git(
+                    ctx["active_worktree"], ["merge-base", "--is-ancestor", live_wt["head"], live_base_sha]
+                ).returncode
+                != 0
+            ):
+                return False, "drifted: worktree branch is no longer merged into live base branch", None
+        elif green_basis == "code_sync_carrier":
+            if fp.get("code_sync_marker_sha256") is None:
+                return False, "drifted: snapshot missing code-sync marker fingerprint", None
+        else:
+            return False, "drifted: snapshot missing green worktree verification basis", None
+
     if fp.get("code_sync_marker_sha256") is not None:
         live_marker = read_code_sync_marker(wt_path, ctx["git_common_dir"])
         if (
@@ -2371,6 +2435,61 @@ def verify_worktree_live(
         return False, "drifted: identical ignored files changed or diverged from main since scan", None
 
     return True, None, live_wt
+
+
+def verify_stash_live(ctx: Dict[str, Any], item: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
+    """Re-verify stash presence and, for green stashes, the live exact-match basis before dropping."""
+    repo = ctx["active_worktree"]
+    fp = item["fingerprint"]
+    oid = fp["oid"]
+
+    live = run_git(repo, ["stash", "list", "--format=%H"], check=True).stdout.splitlines()
+    if oid not in live:
+        return False, "already_gone"
+    if live.count(oid) != 1:
+        return False, "drifted: ambiguous duplicate stash OID"
+
+    if fp.get("zone") != "green":
+        return True, None
+
+    parent_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{oid}^1"])
+    parent_sha = parent_proc.stdout.strip() if parent_proc.returncode == 0 else None
+    index_proc = run_git(repo, ["rev-parse", "--verify", "--quiet", f"{oid}^2"])
+    index_sha = index_proc.stdout.strip() if index_proc.returncode == 0 else None
+    tracked_changes = parse_stash_tracked_diff(repo, parent_sha, oid) if parent_sha else None
+    index_changes = (
+        parse_stash_tracked_diff(repo, parent_sha, index_sha)
+        if (parent_sha and index_sha)
+        else ([] if index_sha is None else None)
+    )
+    untracked_blobs = list_stash_untracked_tree(repo, oid)
+    if tracked_changes is None or index_changes is None:
+        return False, "drifted: unable to verify green stash contents"
+
+    if fp.get("empty_stash"):
+        if len(tracked_changes) != 0 or len(index_changes) != 0 or len(untracked_blobs) != 0:
+            return False, "drifted: stash is no longer empty"
+        return True, None
+
+    kind = fp.get("matched_target_kind")
+    if kind == "base":
+        live_target_sha = ctx["base_sha"]
+        target_label = ctx["base_branch"] or "base branch"
+    elif kind == "head":
+        live_target_sha = ctx["head_sha"]
+        target_label = "HEAD"
+    else:
+        return False, "drifted: snapshot missing green stash verification basis"
+
+    if not live_target_sha:
+        return False, f"drifted: live {target_label} could not be resolved"
+
+    if not stash_exact_matches_target(
+        repo, oid, tracked_changes, index_sha, index_changes, untracked_blobs, live_target_sha
+    ):
+        return False, f"drifted: stash no longer matches live {target_label}"
+
+    return True, None
 
 
 def verify_file_live(ctx: Dict[str, Any], item: Dict[str, Any]) -> Tuple[bool, Optional[str]]:
@@ -2617,8 +2736,6 @@ def execute_clean(
                 rollback_note = ""
                 if backup_oid:
                     apply_proc = run_git(wt_path, ["stash", "apply", "--index", backup_oid])
-                    if apply_proc.returncode != 0:
-                        apply_proc = run_git(wt_path, ["stash", "apply", backup_oid])
                     if apply_proc.returncode == 0:
                         try:
                             dropped, reason = (None, "previous stash drop failed") if stop_drops else drop_stash_by_oid(repo, backup_oid)
@@ -2636,7 +2753,7 @@ def execute_clean(
                                 "worktree": wt_path,
                                 "branch": fp["branch"],
                                 "oid": backup_oid,
-                                "command": f"git stash apply {backup_oid}",
+                                "command": f"git stash apply --index {backup_oid}",
                             }
                         )
                         rollback_note = f" (edits preserved in backup stash {backup_oid})"
@@ -2662,7 +2779,7 @@ def execute_clean(
                         "worktree": wt_path,
                         "branch": fp["branch"],
                         "oid": backup_oid,
-                        "command": f"git stash apply {backup_oid}",
+                        "command": f"git stash apply --index {backup_oid}",
                     }
                 )
             if backed_up_ignored:
@@ -2774,6 +2891,10 @@ def execute_clean(
             if oid in protected_stash_oids:
                 skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": "protected: backup stash created in this run"})
                 continue
+            ok, verify_reason = verify_stash_live(ctx, it)
+            if not ok:
+                skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": verify_reason})
+                continue
             try:
                 sel, reason = drop_stash_by_oid(repo, oid, dry_run=dry_run)
             except RepoCleanError as exc:
@@ -2783,7 +2904,7 @@ def execute_clean(
             if not sel:
                 skipped.append({"id": it["id"], "category": "stash", "name": it["name"], "reason": reason})
                 continue
-            recovery["stashes"].append(f"git stash apply {oid}")
+            recovery["stashes"].append(f"git stash apply --index {oid}")
             cleaned.append(
                 {
                     "id": it["id"],

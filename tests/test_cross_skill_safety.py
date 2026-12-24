@@ -291,7 +291,7 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         staged = []
 
         def interleave(repo, args, **kwargs):
-            if "add" in args and "-A" in args:
+            if "add" in args and ("-A" in args or "-u" in args):
                 target.write_bytes(later)
                 result = real_git(repo, args, **kwargs)
                 staged.append(result.returncode)
@@ -394,7 +394,8 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertFalse(wt.exists())
         self.assertEqual(git(self.repo, "show", "refs/stash:core.py").stdout, "unrelated")
         backup = result["recovery"]["worktree_backup_stashes"][0]
-        git(self.repo, "stash", "apply", backup["oid"])
+        self.assertEqual(backup["command"], f"git stash apply --index {backup['oid']}")
+        git(self.repo, *backup["command"].split()[1:])
         self.assertEqual((self.repo / "core.py").read_text(), "worktree changes")
 
     def test_stash_push_between_two_confirmed_drops_preserves_parallel_work_and_receipt(self) -> None:
@@ -429,7 +430,7 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertEqual(len(parallel), 1)
         self.assertEqual(git(self.repo, "stash", "list", "--format=%H").stdout.splitlines(), parallel)
         self.assertEqual({it["oid"] for it in result["cleaned"]}, approved)
-        self.assertEqual(set(result["recovery"]["stashes"]), {f"git stash apply {oid}" for oid in approved})
+        self.assertEqual(set(result["recovery"]["stashes"]), {f"git stash apply --index {oid}" for oid in approved})
 
     def test_stash_push_at_drop_boundary_cannot_produce_a_false_receipt(self) -> None:
         rc = load_module("rc", REPO_CLEAN_SCRIPT)
@@ -857,6 +858,231 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertIn("skip-worktree/assume-unchanged", rc_clean["skipped"][0]["reason"])
         self.assertTrue(temp_wt.is_dir())
         self.assertEqual((temp_wt / ".gitignore").read_text(encoding="utf-8"), "# local hidden skip-worktree edit\n")
+
+    def test_unique_ignored_configs_inside_cache_named_source_dirs_protected_by_both_skills(self) -> None:
+        """Non-.env unique ignored files under tracked ops/build/ or ops/target/ must survive both skills."""
+        cs_mod = load_module("code_sync_cache_mod", CODE_SYNC_SCRIPT)
+        rc_mod = load_module("repo_clean_cache_mod", REPO_CLEAN_SCRIPT)
+        self.assertEqual(cs_mod.REGENERABLE_CACHE_DIRS, rc_mod.REGENERABLE_CACHE_DIRS)
+        self.assertTrue(callable(cs_mod.is_collapsed_regenerable_cache_dir))
+        self.assertTrue(callable(rc_mod.is_collapsed_regenerable_cache_dir))
+
+        commit_file(
+            self.repo,
+            ".gitignore",
+            "*.local.yml\nbuild/\ntarget/\ndist/\nnode_modules/\n__pycache__/\nignored/\n*.pyc\n.DS_Store\n",
+            "chore: broad gitignore",
+        )
+        # Track source files inside directories named build/ and target/ (force-add as in real repos).
+        for tracked_rel, body in (
+            ("ops/build/tasks.py", "# build helper source\n"),
+            ("ops/target/runner.py", "# target runner source\n"),
+        ):
+            p = self.repo / tracked_rel
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(body, encoding="utf-8")
+            git(self.repo, "add", "-f", tracked_rel)
+        git(self.repo, "commit", "-m", "feat: add ops build and target source scripts")
+
+        git(self.repo, "checkout", "-b", "feat/cache-dir-collision")
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+
+        # Seed real collapsed build/cache dirs + noise files (must remain regenerable & cleanable).
+        for rel, data in (
+            ("node_modules/pkg/index.js", b"module.exports = 1;\n"),
+            ("dist/bundle.js", b"console.log('built');\n"),
+            ("pkg/__pycache__/mod.pyc", b"\x00pyc"),
+            ("ops/build/.DS_Store", b"dsstore"),
+            ("ops/src/app.pyc", b"\x00pyc"),
+        ):
+            fp = temp_wt / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_bytes(data)
+
+        # Baseline with ONLY real caches + noise -> both code-sync and repo-clean treat it as safe.
+        (temp_wt / "core.py").write_text("def compute(x):\n    return x + 5\n", encoding="utf-8")
+        safe_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-cache-safe.json"),
+        )
+        self.assertTrue(safe_snap["can_finish"])
+        self.assertEqual(safe_snap["unique_ignored_files"], [])
+
+        # Now add non-.env unique ignored files under cache-named tracked/ignored directories.
+        unique_configs = {
+            "ops/build/deploy.local.yml": b"env: prod-build\n",
+            "ops/target/deploy.local.yml": b"env: prod-target\n",
+            "ops/build/secrets/local.yml": b"token: secret-nested\n",
+            "ignored/target/deploy.local.yml": b"env: ignored-target\n",
+        }
+        for rel, data in unique_configs.items():
+            fp = temp_wt / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_bytes(data)
+
+        # 1. code-sync snapshot MUST block all 4 unique configs while ignoring real caches/noise.
+        blocked_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-cache-blocked.json"),
+        )
+        self.assertFalse(blocked_snap["can_finish"])
+        self.assertEqual(blocked_snap["unique_ignored_files"], sorted(unique_configs))
+
+        # 2. Explicitly listing ops/build/deploy.local.yml in --files MUST fail closed.
+        explicit_err = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py,ops/build/deploy.local.yml",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-explicit-ignored.json"),
+            expect_rc=1,
+        )
+        self.assertEqual(explicit_err["error_code"], "ignored_files_in_allowlist")
+        self.assertEqual(explicit_err["details"]["ignored_files"], ["ops/build/deploy.local.yml"])
+
+        # 3. Reusing the earlier safe snapshot for finish MUST now refuse before committing.
+        finish_err = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            safe_snap["snapshot_path"],
+            "--message",
+            "feat: should refuse",
+            expect_rc=1,
+        )
+        self.assertEqual(finish_err["error_code"], "unique_ignored_files")
+        self.assertEqual(finish_err["details"]["unique_ignored_files"], sorted(unique_configs))
+        self.assertTrue(temp_wt.is_dir())
+
+        # 4. repo-clean MUST route the worktree to yellow and back up all 4 unique configs verbatim.
+        git(temp_wt, "checkout", "--", "core.py")
+        for rel in unique_configs:
+            backdate_path(temp_wt / rel, 3600)
+        backdate_worktree_admin(temp_wt, 3600)
+        wt_gd_raw = git(temp_wt, "rev-parse", "--git-dir").stdout.strip()
+        wt_gd = pathlib.Path(wt_gd_raw) if os.path.isabs(wt_gd_raw) else (temp_wt / wt_gd_raw).resolve()
+        backdate_path(wt_gd / "ainward-code-sync.json", 3600)
+
+        rc_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-cache-scan.json"),
+        )
+        rc_wt = next(it for it in rc_scan["items"] if it["category"] == "worktree" and it["path"] == str(temp_wt))
+        self.assertEqual(rc_wt["zone"], "yellow")
+        self.assertEqual(rc_wt["details"]["unique_ignored_paths"], sorted(unique_configs))
+
+        backup_dir = self.tmp_root / "cache-backups"
+        rc_clean = run_script(
+            REPO_CLEAN_SCRIPT,
+            "clean",
+            "--snapshot",
+            rc_scan["snapshot_path"],
+            "--ids",
+            str(rc_wt["id"]),
+            "--trash-mode",
+            "fallback",
+            "--fallback-dir",
+            str(backup_dir),
+        )
+        self.assertEqual(rc_clean["summary"]["cleaned"], 1)
+        self.assertFalse(temp_wt.exists())
+        backed_map = {
+            str(pathlib.Path(entry["original"]).relative_to(temp_wt)): pathlib.Path(entry["destination"]).read_bytes()
+            for entry in rc_clean["recovery"]["trashed_files"]
+        }
+        self.assertEqual(backed_map, unique_configs)
+
+        # 5. Clean worktree containing ONLY collapsed caches & noise stays green in repo-clean and finishable in code-sync.
+        prep2 = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt2 = pathlib.Path(prep2["landing_path"])
+        for rel, data in (
+            ("node_modules/pkg/index.js", b"module.exports = 1;\n"),
+            ("dist/bundle.js", b"console.log('built');\n"),
+            ("pkg/__pycache__/mod.pyc", b"\x00pyc"),
+            ("ops/build/.DS_Store", b"dsstore"),
+        ):
+            fp = temp_wt2 / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_bytes(data)
+        backdate_worktree_admin(temp_wt2, 3600)
+        wt2_gd_raw = git(temp_wt2, "rev-parse", "--git-dir").stdout.strip()
+        wt2_gd = pathlib.Path(wt2_gd_raw) if os.path.isabs(wt2_gd_raw) else (temp_wt2 / wt2_gd_raw).resolve()
+        backdate_path(wt2_gd / "ainward-code-sync.json", 3600)
+
+        rc_scan2 = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-cache-only-green.json"),
+        )
+        rc_wt2 = next(it for it in rc_scan2["items"] if it["category"] == "worktree" and it["path"] == str(temp_wt2))
+        self.assertEqual(rc_wt2["zone"], "green")
+
+        (temp_wt2 / "core.py").write_text("def compute(x):\n    return x + 6\n", encoding="utf-8")
+        snap2 = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt2),
+            "--target",
+            "main",
+            "--base-sha",
+            prep2["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "cs-cache-only-ok.json"),
+        )
+        self.assertTrue(snap2["can_finish"])
+        fin2 = run_script(CODE_SYNC_SCRIPT, "finish", "--snapshot", snap2["snapshot_path"], "--message", "feat: ok")
+        self.assertFalse(temp_wt2.exists())
+        self.assertEqual(fin2["committed_files"], ["core.py"])
 
 
 if __name__ == "__main__":

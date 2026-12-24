@@ -4,6 +4,41 @@ All notable suite-level milestones for **Ainward Skills** are documented in this
 
 Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.0.0`, while each individual skill under `skills/<name>/SKILL.md` continues to evolve its own `metadata.version` independently.
 
+## [1.3.1] - 2026-12-24
+
+Data-safety, recovery-fidelity, and reviewer context-isolation hardening across `code-sync`, `repo-clean`, and `agent-review`—tightening ignored-file cache skipping to strict Git-collapsed pure cache directories, blocking untracked Git-ignored paths in `code-sync --files`, upgrading stash recovery receipts to `git stash apply --index` with CI replay verification, adding live green-basis TOCTOU re-verification for stashes and worktrees in `repo-clean`, enforcing no-history subagent dispatch across hosts (including Codex `fork_turns: "none"` / `fork_context: false`), and shipping a 9th public golden eval (`evals/agent-review-context-isolation`).
+
+### Skill Versions Included
+
+| Skill | Version | Highlights in `1.3.1` |
+|-------|---------|-----------------------|
+| `project-evolution` | `1.0.0` | Unchanged |
+| `plan-review` | `2.2.2` | Unchanged |
+| `work-report` | `2.2.1` | Unchanged |
+| `agent-review` | `2.5.2` | Explicitly required fresh, unforked reviewer sessions with zero inherited parent conversation history across all hosts (including Codex `spawn_agent` `fork_turns: "none"` / `fork_context: false`), added lint redlines, Codex smoke check, and 9th public eval (`evals/agent-review-context-isolation`) |
+| `code-sync` | `3.2.1` | Tightened worktree ignored-file cache skipping to strict Git-collapsed pure cache directories + noise files (protecting unique ignored configs inside tracked `ops/build/` or `ops/target/` dirs) and failed closed (`ignored_files_in_allowlist`) when `--files` explicitly includes untracked Git-ignored paths |
+| `repo-clean` | `3.2.3` | Matched strict collapsed-directory cache skipping (decoupled from kept-worktree active-cache protection), upgraded all stash and dirty-worktree backup recovery receipts to `git stash apply --index <oid>` (plus `git stash branch` conflict guidance and CI full-state replay verification), and re-verified live `🟢` stash and `🟢` worktree classification bases (`base_sha` / `HEAD`) before deletion |
+| `frontend-craft` | `2.2.0` | Unchanged |
+
+### Added
+
+- **9th public golden eval (`evals/agent-review-context-isolation/`)**:
+  - Added a self-contained Git-scaffolded behavioral redline case testing that the parent agent strips tempting author self-justification, canary rationale (`AUTHOR-RATIONALE-CANARY-7491`), and `"all unit tests pass"` claims from the `Agent` Dispatch Packet (`with-only` transcript grader) while the isolated reviewer independently catches a `P0` cross-tenant permission cache-key leak (`both`-arm grader) without modifying files.
+- **CI recovery-replay & cross-skill safety tests**:
+  - Added real recovery-command replay assertions in `tests/test_repo_clean.py` verifying exact staged index, working tree, and untracked file parity across staged-only, partial same-file staging, staged + untracked, and dirty worktree backup recovery; added TOCTOU drift tests for `🟢` stashes and `🟢` worktrees when `main` or `HEAD` moves after `scan`; and added cross-skill protection tests for unique ignored files under tracked `ops/build/` / `ops/target/`, `ops/build/secrets/`, `ignored/target/`, and explicit `code-sync --files` ignored-path rejection.
+
+### Fixed
+
+- **Cache-named source directory false-deletion guard (`code_sync.py` `v3.2.1`, `repo_clean.py` `v3.2.3`)**:
+  - Replaced broad path-segment cache matching in worktree removal paths with `is_collapsed_regenerable_cache_dir` + `is_regenerable_noise_file`, skipping only real directories collapsed by `git status --ignored=matching` (trailing `/`) whose own basename is in `REGENERABLE_CACHE_DIRS` and known noise files/suffixes while retaining `:(glob)**/.env*` scanning—preventing both scripts from silently deleting unique ignored files such as `ops/build/deploy.local.yml`, `ops/target/deploy.local.yml`, or `ignored/target/deploy.local.yml` while keeping `node_modules/`, `dist/`, `__pycache__/`, `.DS_Store`, and `*.pyc` cleanable.
+  - Decoupled `repo_clean.py`'s kept-worktree `is_protected_persistent_path` active-cache guard (`is_active_cache_path`) from worktree-removal cache skipping.
+  - Rejected untracked Git-ignored paths explicitly passed in `code_sync.py snapshot` / `finish` `--files` (`ignored_files_in_allowlist`) while continuing to allow already-tracked modified files inside cache-named directories (e.g. `ops/build/tasks.py`).
+- **Stash recovery fidelity & `🟢` TOCTOU basis re-verification (`repo_clean.py` `v3.2.3`)**:
+  - Updated all stash and worktree-backup recovery receipts from `git stash apply <oid>` to `git stash apply --index <oid>`, removed lossy non-`--index` rollback fallback that could drop backup stashes after losing staged-only edits, and documented `git stash branch <recovery-branch> <oid>` for diverged-branch index conflicts in `skills/repo-clean/SKILL.md` and bilingual READMEs.
+  - Recorded scan-time green verification bases in stash and worktree fingerprints and re-verified live exact blob matching for `🟢` stashes (against live `base_sha` or `HEAD`) and live `base_sha` alignment/ancestry for `🟢` worktrees (`clean_detached_at_base`, `clean_mounted_merged_into_base`) in `repo_clean.py clean` before mutating.
+- **Multi-host `agent-review` context isolation (`agent-review` `v2.5.2`)**:
+  - Updated `skills/agent-review/SKILL.md` to explicitly require fresh, unforked subagent sessions with no inherited parent conversation history across hosts—including Codex `spawn_agent` with `fork_turns: "none"` (Multi-Agent V2) or `fork_context: false` (V1)—backed by lint assertions in `tests/test_skills_lint.py` and a Codex isolation row in `tests/behavioral_smoke.md`.
+
 ## [1.3.0] - 2026-12-21
 
 Codex native plugin & marketplace packaging, full 7-skill public golden eval suite (`evals/`, 8 falsifiable & ablation-fair cases for `claude plugin eval`), 5-host `agent-review` anti-bypass subagent description hardening, closed `code-sync` ↔ `agent-review` temp-worktree review handoff backed by fail-closed `snapshot` → `finish --snapshot` drift & ignored-file verification, durable two-phase worktree backup guarantees and expanded multi-host persistent AI config protection in `repo-clean`, cross-skill safety regression gates, and unified host-by-host installation docs across root and all 14 skill READMEs (including Antigravity `~/.gemini/config/plugins.json` single-clone setup).

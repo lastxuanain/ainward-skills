@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 脚本驱动的语义化跨分支移植流（`v3.2.0`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）、确认/审查前 `0600` 状态快照锁定与防漂移/防误删忽略文件提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
+> 脚本驱动的语义化跨分支移植流（`v3.2.1`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）、确认/审查前 `0600` 状态快照锁定与防漂移/防误删忽略文件提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
 
 ## 快速触发
 
@@ -27,7 +27,7 @@ flowchart LR
 
 - **确定性 Git 外壳 + AI 语义移植**：[`scripts/code_sync.py`](scripts/code_sync.py)（零第三方依赖，需 `git` + `python3`）分别承担 `sense`（全程 `--no-optional-locks`，不污染并行 worktree `.git/index` 修改时间，并检测目标工作区的 `skip-worktree`/`assume-unchanged` 索引标记）、`prepare`（安全 `merge --ff-only --no-overwrite-ignore`/`git fetch .` 快进、遇远端新增同名文件覆盖本地忽略文件时 fail-closed 报错、保护已挂载脏或带特殊索引标记的 worktree、拦截残留同名临时目录并支持用户确认后 `--reuse-temp-worktree` 复用、在私有 gitdir 写入 `ainward-code-sync.json` 供 `repo-clean` 识别、绝不擅自 `git stash`）、`snapshot`（在用户确认或派发 `/agent-review` 前将目标分支、`base_sha`、marker 哈希、白名单文件与暂存区 SHA-256 指纹、特殊索引标记及唯一忽略文件状态封存至 OS 临时 `0600` 快照）与 `finish --snapshot`（提交前实时复核分支、HEAD、marker、文件与暂存区指纹并拦截 `skip-worktree`/`assume-unchanged` 及唯一/不可校验的非缓存忽略文件；提交后核验 Git hooks 执行后的真实提交文件清单、树内容与工作区/忽略文件状态——发现任何越界或污染即保留临时目录不自动 `reset`；全部通过后仅定向移除当前临时 worktree，不用 `--force` 也不执行全局 `worktree prune`，回执始终输出真实提交清单）。
 - **双向并行硬隔离**：同步“本次对话的改动”时仅提取本会话真实修改/提交（零编辑时主动提醒确认，绝不静默扫 `target..source` 兜底）；目标端仅读相关文件的最新快照与直接调用方，不泛扫并行提交历史，不碰无关脏文件。
-- **审查与确认**　快照使用临时索引和临时对象目录预演 Git 提交树。`finish` 从暂存到提交期间锁定工作区索引，提交前比对暂存树与预演结果。缺少预演结果的旧快照需要重新审查并确认。即使位于 `build/`、`dist/` 等缓存目录下，脚本也会检查被忽略的 `.env*` 文件。
+- **审查与确认**　快照使用临时索引和临时对象目录预演 Git 提交树，若 `--files` 显式混入未跟踪的 Git-ignored 路径直接 fail-closed 报错（`ignored_files_in_allowlist`），且仅将 Git 折叠为纯目录的缓存与噪声文件视为可跳过缓存——因此 `ops/build/`、`ops/target/` 等含已跟踪源码目录内的独占本地配置以及折叠 `build/`、`dist/` 目录下的 `.env*` 均会受保护。`finish` 从暂存到提交期间锁定工作区索引，提交前比对暂存树与预演结果。缺少预演结果的旧快照需要重新审查并确认。
 - **收尾选项**　仅当 `can_finish: true` 时推荐提交并清理临时工作区。遇到阻断项时，确认卡会列出原因，推荐保留工作区，隐藏提交选项。涉及复杂改写或跳测时，仍可选择 [`/agent-review`](../agent-review/README.zh-CN.md)。
 
 ## 真实输出示例

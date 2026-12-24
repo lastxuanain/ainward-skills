@@ -255,6 +255,9 @@ class SkillsLintTestCase(unittest.TestCase):
             ],
             "agent-review": [
                 "never modifies the repository",
+                "no inherited parent conversation history",
+                "fork_turns",
+                "fork_context",
                 "references/reviewer-charter.md",
                 "Contamination-Free Dispatch Packet",
                 "Approved Acceptance Contract",
@@ -283,6 +286,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 "(Recommended) Keep uncommitted changes and temporary worktree",
                 "same pre-review",
                 "index_special_flags",
+                "ignored_files_in_allowlist",
                 "unique_ignored_files",
                 "content_drifted",
                 "commit_scope_mismatch",
@@ -299,6 +303,8 @@ class SkillsLintTestCase(unittest.TestCase):
                 "stale_code_sync_worktree",
                 "durable backups of unique ignored files",
                 "before mutating or removing a worktree",
+                "git stash apply --index",
+                "git stash branch",
             ],
             "frontend-craft": [
                 "Precedence",
@@ -598,12 +604,13 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 8, "Expected at least 8 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 9, "Expected at least 9 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",
             "project-evolution-premise-challenge",
             "agent-review-anti-bypass-regression",
+            "agent-review-context-isolation",
             "code-sync-zero-edit-guard",
         }
         synthetic_colon_prefix_re = re.compile(

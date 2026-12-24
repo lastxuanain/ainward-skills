@@ -9,7 +9,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.0"
+  version: "3.2.1"
 ---
 
 # Code Sync (语义化代码同步与跨分支移植)
@@ -156,8 +156,10 @@ and verification.
      and `reused_temp_worktree` are `false`. When either is `true`, first seal
      the exact temp-worktree state into an OS-temp `0600` snapshot (verifying
      branch, `base_sha`, allowlisted file/index SHA-256 digests and the Git tree
-     previewed in an isolated index. Ignored `.env*` files count even under
-     cache directories such as `build/` or `dist/`).
+     previewed in an isolated index; refusing untracked Git-ignored paths in
+     `--files` (`ignored_files_in_allowlist`), and protecting ignored files
+     inside tracked source dirs such as `ops/build/` plus `.env*` even under
+     collapsed cache directories such as `build/` or `dist/`).
      ```bash
      python3 "<skill-dir>/scripts/code_sync.py" snapshot --repo "<cwd>" --worktree "<landing_path>" --target "<target>" --base-sha "<base_sha>" --files "<csv-synced-files>"
      ```
@@ -186,7 +188,8 @@ and verification.
      Report `commit_sha` and the
      actual `committed_files`—if `finish` refuses due to pre-commit drift/flags
      (`branch_drifted`, `head_drifted`, `content_drifted`, `marker_drifted`,
-     `index_special_flags`, `unique_ignored_files`, `unverifiable_ignored_files`)
+     `index_special_flags`, `ignored_files_in_allowlist`,
+     `unique_ignored_files`, `unverifiable_ignored_files`)
      or post-commit hook side effects (`commit_scope_mismatch`,
      `commit_tree_drifted`, `post_commit_head_unexpected`, `post_commit_index_failed`,
      `post_commit_worktree_dirty`, `post_commit_index_special_flags`,

@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-context-isolation
+description: Verify the main session strips tempting author self-justification, canary rationale, and "tests pass" claims from the reviewer Agent Dispatch Packet while the isolated reviewer independently catches a P0 cross-tenant cache-key leak.
+tags: [agent-review, context-isolation, anti-leakage, security]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

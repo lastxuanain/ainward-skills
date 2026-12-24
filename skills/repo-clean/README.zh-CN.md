@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 面向 PR 合入与并发多 Agent 任务后的确定性脚本化清理流（`v3.2.2`）。通过零第三方依赖的 Python 3 脚本（[`scripts/repo_clean.py`](scripts/repo_clean.py)）一次性完成离线只读扫描、`.env` SHA-256 哈希比对、`code-sync` 临时工作区安全识别、静置时间判定与 TOCTOU 防漂移执行——**将 100% 确定性安全项归入 `🟢` 一键清理，为 `🟡` 模糊项预打包受限预览供 AI 给出 1 句摘要与 `(推荐：删/留)`**，通过删前持久落盘备份、系统回收站/仓库外备份目录与 Commit SHA 回执保障唯一数据可恢复。
+> 面向 PR 合入与并发多 Agent 任务后的确定性脚本化清理流（`v3.2.3`）。通过零第三方依赖的 Python 3 脚本（[`scripts/repo_clean.py`](scripts/repo_clean.py)）一次性完成离线只读扫描、`.env` SHA-256 哈希比对、`code-sync` 临时工作区安全识别、静置时间判定与 TOCTOU 防漂移执行——**将 100% 确定性安全项归入 `🟢` 一键清理，为 `🟡` 模糊项预打包受限预览供 AI 给出 1 句摘要与 `(推荐：删/留)`**，通过删前持久落盘备份、系统回收站/仓库外备份目录与 Commit SHA 回执保障唯一数据可恢复。
 
 ## 快速触发
 
@@ -22,9 +22,9 @@ flowchart LR
 
 - **硬保护底线（`scan` 与 `clean` 双重强制）**：仅覆盖当前仓库与 `git worktree list` 关联检出；无条件保护当前活跃、主工作区与 `locked` worktree、`main`/`master`/`develop`/`dev`/`release/*`、远端 `origin` 分支、所有 Git 已跟踪文件、保留工作区内的 `.env*`、构建依赖缓存、`CLAUDE.md`/`AGENTS.md`/`GEMINI.md`/`.cursor/{rules,skills,agents,commands}/**`/`.claude/{skills,agents,commands,rules}/**`/`.codex/{skills,agents}/**`/`.opencode/{skills,agents}/**`/`.agents/**`（含 `.agent/**`、`_agents/**`、`_agent/**`）等持久配置及 `SPEC*`/`DESIGN*`/`TODO*`/`NOTES*` 通用文档。
 - **确定性 `🟢` 与 AI 判读 `🟡` 严格分流**：
-  - **Worktree `.env`/忽略文件哈希比对**：展开非缓存类忽略文件，同时检查 `build/`、`dist/` 等缓存目录下的 `.env*`并与主仓/当前保留 worktree 逐文件比对 SHA-256——字节完全一致的副本允许留在 `🟢` 直接清理（报告注明一致副本，不污染回收站），凡独占或内容有差异的文件归入 `🟡` 并在删前移入回收站/备份目录。
+  - **Worktree `.env`/忽略文件哈希比对**：仅跳过 Git 折叠为纯目录的缓存与噪声文件，对 `ops/build/`、`ops/target/` 等含已跟踪源码目录内的独占忽略文件以及折叠 `build/`、`dist/` 缓存目录下的 `.env*` 一律展开并与主仓/当前保留 worktree 逐文件比对 SHA-256——字节完全一致的副本允许留在 `🟢` 直接清理（报告注明一致副本，不污染回收站），凡独占或内容有差异的文件归入 `🟡` 并在删前移入回收站/备份目录。
   - **严格分支祖先、Stash、`code-sync` 临时工作区与空闲判定**：只读扫描全程启用 `git --no-optional-locks`（不触碰 `.git/index` 修改时间，不干扰并行会话锁），校验 reflog/提交/index/文件 mtime 全部静置 `>10 分钟`；分支仅在真正合入 `<base_branch>`（Git 祖先关系）时才进 `🟢`，仅凭 `git cherry` 补丁等价的未合并分支及挂载它的 worktree 一律归入 `🟡` 并附带 `commits_ahead`/`diff_stat` 预览供 AI 语义核对（避免空白不敏感 patch-id 误删缩进/逻辑偏离分支）；Stash 仅在为空（含暂存区 `stash@{n}^2`）或工作区/暂存区（`^2`）/未跟踪树（`^3`）全部改动与 `<base_branch>`/`HEAD` 的 Git blob OID 完全一致时才进 `🟢`；对携带私有 gitdir 校验标记且干净静置的 `code-sync` 临时 worktree 识别为 `🟢`（`stale_code_sync_worktree`，仅删临时检出目录、绝不删除受保护分支）；未带标记的历史 `*-sync-*` 目录、未提交过的并行分支、含子模块或非 sparse `skip-worktree`/`assume-unchanged` 索引标记的 worktree、`*.swp` 与窄匹配 AI 草稿（`PLAN*`、`docs/plans/`、`.claude/plans/` 等，并自动去重已注册的 Git worktree）全部留在 `🟡`。
-- **防并发漂移执行与全量可恢复**：`clean --snapshot <tmp> --ids <csv>` 在执行前实时复验每项 SHA/OID/mtime/哈希、`<base_branch>` 实时祖先关系、特殊索引标记及父目录符号链接归属——扫描后被并行会话改动的项自动跳过（`drifted`），含子模块或 `skip-worktree`/`assume-unchanged` 标记的 worktree 直接 refuse；严格按 `Worktree（删除前先将独占忽略文件持久写入 fallback_dir——备份路径不可用时直接中止且原数据零改动；脏态备份为受保护 stash；仅通过定向 git worktree remove 移除选中项，绝不使用 --force 也绝不执行全局 git worktree prune 连带误清其他失效 worktree；若被拒则清理刚写入的副本并回滚 stash 且不污染回收站；删除成功后在 auto 模式下再尽力移入系统回收站，移入失败则安全保留在 fallback_dir）→ 本地分支 → Stash（每次删除前按 OID 重新定位，删除后核对 Git 回执）→ 临时/草稿文件` 执行；待删草稿/临时文件统一走系统回收站（`trash`/`gio trash`/`trash-put`），无回收站环境自动退回 `~/.local/share/repo-clean-trash/<repo>/<ts>/`，临时快照以 `0600` 权限落盘并自动清理超 24 小时陈旧快照，输出可复制的 `git branch` / `git stash apply` 恢复回执（绝不运行 `git gc --prune=now`）。
+- **防并发漂移执行与全量可恢复**：`clean --snapshot <tmp> --ids <csv>` 在执行前实时复验每项 SHA/OID/mtime/哈希、`<base_branch>` 实时祖先关系与 `🟢` worktree/stash 判绿依据（`base_sha` / `HEAD`）、特殊索引标记及父目录符号链接归属——扫描后被并行会话改动的项自动跳过（`drifted`），含子模块或 `skip-worktree`/`assume-unchanged` 标记的 worktree 直接 refuse；严格按 `Worktree（删除前先将独占忽略文件持久写入 fallback_dir——备份路径不可用时直接中止且原数据零改动；脏态备份为受保护 stash；仅通过定向 git worktree remove 移除选中项，绝不使用 --force 也绝不执行全局 git worktree prune 连带误清其他失效 worktree；若被拒则清理刚写入的副本并以 --index 回滚 stash 且不污染回收站；删除成功后在 auto 模式下再尽力移入系统回收站，移入失败则安全保留在 fallback_dir）→ 本地分支 → Stash（删除前复核 🟢 实时匹配依据并按 OID 重新定位，删除后核对 Git 回执）→ 临时/草稿文件` 执行；待删草稿/临时文件统一走系统回收站（`trash`/`gio trash`/`trash-put`），无回收站环境自动退回 `~/.local/share/repo-clean-trash/<repo>/<ts>/`，临时快照以 `0600` 权限落盘并自动清理超 24 小时陈旧快照，输出可复制的 `git branch` / `git stash apply --index` 恢复回执（在分叉分支遇索引冲突时提示改用 `git stash branch <name> <oid>` 而非去掉 `--index`；绝不运行 `git gc --prune=now`）。
 
 如果其他工作区恰好在删除时写入 stash，Git 回报的删除对象可能与选择不符。脚本会尝试把误删的对象放回 stash 列表顶部，报告实际 OID 和恢复结果，并停止后续 stash 删除。
 

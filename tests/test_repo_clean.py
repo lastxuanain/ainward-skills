@@ -1329,6 +1329,216 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertIn("wt-prunable-b", wt_list_2)
         self.assertIsNotNone(it_pb)
 
+    def test_stash_and_worktree_backup_recovery_receipt_replay_restores_index_wt_and_untracked(self) -> None:
+        """Actually execute generated recovery receipts and compare index, worktree, and untracked files."""
+        import shlex
+
+        old_env = {
+            "GIT_AUTHOR_DATE": f"{int(time.time() - 3600)} +0000",
+            "GIT_COMMITTER_DATE": f"{int(time.time() - 3600)} +0000",
+        }
+        commit_file(self.repo, "multi.txt", "line1\nline2\nline3\n", "feat: base multi", seconds_ago=7200)
+        base_sha = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+
+        def capture_state(wt: pathlib.Path) -> tuple[str, str, str, dict[str, bytes]]:
+            status = git(wt, "status", "--porcelain=v1", "--untracked-files=all").stdout
+            staged = git(wt, "diff", "--cached").stdout
+            unstaged = git(wt, "diff").stdout
+            untracked: dict[str, bytes] = {}
+            for line in status.splitlines():
+                if line.startswith("?? "):
+                    rel = line[3:]
+                    untracked[rel] = (wt / rel).read_bytes()
+            return status, staged, unstaged, untracked
+
+        def reset_clean(wt: pathlib.Path) -> None:
+            git(wt, "reset", "--hard", base_sha)
+            git(wt, "clean", "-fd")
+
+        scenarios = []
+
+        # Scenario 1: Staged-only change (working tree reverted to HEAD)
+        (self.repo / "multi.txt").write_text("STAGED_ONLY\nline2\nline3\n", encoding="utf-8")
+        git(self.repo, "add", "multi.txt")
+        (self.repo / "multi.txt").write_text("line1\nline2\nline3\n", encoding="utf-8")
+        scenarios.append(("staged-only", capture_state(self.repo)))
+        git(self.repo, "stash", "push", "--include-untracked", "-m", "staged-only", env_extra=old_env)
+
+        # Scenario 2: Same file partially staged (different staged vs working tree hunks)
+        (self.repo / "multi.txt").write_text("STAGED_L1\nline2\nline3\n", encoding="utf-8")
+        git(self.repo, "add", "multi.txt")
+        (self.repo / "multi.txt").write_text("STAGED_L1\nline2\nUNSTAGED_L3\n", encoding="utf-8")
+        scenarios.append(("partial-same-file", capture_state(self.repo)))
+        git(self.repo, "stash", "push", "--include-untracked", "-m", "partial-same-file", env_extra=old_env)
+
+        # Scenario 3: Staged change + untracked file coexisting
+        (self.repo / "multi.txt").write_text("STAGED_WITH_U\nline2\nline3\n", encoding="utf-8")
+        git(self.repo, "add", "multi.txt")
+        (self.repo / "multi.txt").write_text("line1\nline2\nline3\n", encoding="utf-8")
+        (self.repo / "untracked_note.txt").write_text("brand new untracked\n", encoding="utf-8")
+        scenarios.append(("staged-plus-untracked", capture_state(self.repo)))
+        git(self.repo, "stash", "push", "--include-untracked", "-m", "staged-plus-untracked", env_extra=old_env)
+
+        # Scenario 4: Dirty linked worktree with staged-only + partial-staged + untracked edits
+        wt_dirty = self.tmp_root / "wt-dirty-staged-recovery"
+        git(self.repo, "worktree", "add", "--detach", str(wt_dirty), base_sha)
+        (wt_dirty / "app.py").write_text("print('wt-staged-only')\n", encoding="utf-8")
+        git(wt_dirty, "add", "app.py")
+        (wt_dirty / "app.py").write_text("print('v1')\n", encoding="utf-8")
+        (wt_dirty / "multi.txt").write_text("WT_STAGED\nline2\nline3\n", encoding="utf-8")
+        git(wt_dirty, "add", "multi.txt")
+        (wt_dirty / "multi.txt").write_text("WT_STAGED\nline2\nWT_UNSTAGED\n", encoding="utf-8")
+        (wt_dirty / "wt_new.txt").write_text("from removed worktree\n", encoding="utf-8")
+        expected_wt_state = capture_state(wt_dirty)
+        backdate_worktree_admin(wt_dirty, 3600)
+
+        res = self.scan(name="snap-replay-recovery.json")
+        stashes_by_subj = {}
+        for it in res["items"]:
+            if it["category"] == "stash":
+                for label, _ in scenarios:
+                    if label in it["details"]["subject"]:
+                        stashes_by_subj[label] = it
+        it_wt = self.find_item(res, "worktree", "wt-dirty-staged-recovery")
+        self.assertEqual(len(stashes_by_subj), 3)
+
+        ids_to_clean = [it_wt["id"]] + [it["id"] for it in stashes_by_subj.values()]
+        cres = self.clean(res["snapshot_path"], ids_to_clean)
+        self.assertEqual(cres["summary"]["cleaned"], 4)
+        self.assertEqual(cres["summary"]["failed"], 0)
+        self.assertFalse(wt_dirty.exists())
+
+        # Replay each dropped stash's exact recovery command on base_sha and verify 100% fidelity.
+        oid_to_cmd = {}
+        for cmd in cres["recovery"]["stashes"]:
+            self.assertTrue(cmd.startswith("git stash apply --index "), msg=cmd)
+            oid_to_cmd[cmd.split()[-1]] = cmd
+
+        for label, expected_state in scenarios:
+            oid = stashes_by_subj[label]["details"]["oid"]
+            cmd = oid_to_cmd[oid]
+            reset_clean(self.repo)
+            git(self.repo, *shlex.split(cmd)[1:])
+            self.assertEqual(capture_state(self.repo), expected_state, msg=f"Replay mismatch for {label}")
+
+        # Replay the removed dirty worktree's exact backup recovery command and verify 100% fidelity.
+        wt_rec = cres["recovery"]["worktree_backup_stashes"][0]
+        self.assertEqual(wt_rec["command"], f"git stash apply --index {wt_rec['oid']}")
+        reset_clean(self.repo)
+        git(self.repo, *shlex.split(wt_rec["command"])[1:])
+        self.assertEqual(capture_state(self.repo), expected_wt_state)
+
+    def test_green_stash_and_green_worktree_toctou_drift_when_base_or_head_moves(self) -> None:
+        old_env = {
+            "GIT_AUTHOR_DATE": f"{int(time.time() - 3600)} +0000",
+            "GIT_COMMITTER_DATE": f"{int(time.time() - 3600)} +0000",
+        }
+
+        # 1. Green stash matching main, plus a second green stash that will STILL match after unrelated main edit,
+        #    plus a yellow stash explicitly confirmed by user.
+        (self.repo / "landed.txt").write_text("v-landed\n", encoding="utf-8")
+        git(self.repo, "stash", "push", "--include-untracked", "-m", "green-will-drift", env_extra=old_env)
+        commit_file(self.repo, "landed.txt", "v-landed\n", "feat: land landed.txt", seconds_ago=3600)
+
+        (self.repo / "stable.txt").write_text("v-stable\n", encoding="utf-8")
+        git(self.repo, "stash", "push", "--include-untracked", "-m", "green-stays-valid", env_extra=old_env)
+        commit_file(self.repo, "stable.txt", "v-stable\n", "feat: land stable.txt", seconds_ago=3600)
+
+        (self.repo / "yellow.txt").write_text("v-yellow-unique\n", encoding="utf-8")
+        git(self.repo, "stash", "push", "--include-untracked", "-m", "yellow-confirmed", env_extra=old_env)
+
+        # Create a merged branch + worktree AND a detached-at-base worktree (both green at scan time).
+        git(self.repo, "checkout", "-b", "feat/merged-wt")
+        commit_file(self.repo, "mwt.txt", "merged-wt\n", "feat: merged wt", seconds_ago=3600)
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--no-ff", "feat/merged-wt", "-m", "merge feat/merged-wt")
+        backdate_branch_reflog(self.repo, "feat/merged-wt", 3600)
+        backdate_branch_reflog(self.repo, "main", 3600)
+
+        wt_merged = self.tmp_root / "wt-green-merged"
+        git(self.repo, "worktree", "add", str(wt_merged), "feat/merged-wt")
+        backdate_worktree_admin(wt_merged, 3600)
+
+        wt_detached = self.tmp_root / "wt-green-detached"
+        git(self.repo, "worktree", "add", "--detach", str(wt_detached), "main")
+        backdate_worktree_admin(wt_detached, 3600)
+
+        # Scan while all green conditions hold.
+        snap_main = self.scan(name="snap-toctou-main.json")
+        st_by_key = {
+            k: next(it for it in snap_main["items"] if it["category"] == "stash" and k in it["details"]["subject"])
+            for k in ("green-will-drift", "green-stays-valid", "yellow-confirmed")
+        }
+        it_wt_merged = self.find_item(snap_main, "worktree", "wt-green-merged")
+        it_wt_detached = self.find_item(snap_main, "worktree", "wt-green-detached")
+
+        self.assertEqual(st_by_key["green-will-drift"]["zone"], "green")
+        self.assertEqual(st_by_key["green-stays-valid"]["zone"], "green")
+        self.assertEqual(st_by_key["yellow-confirmed"]["zone"], "yellow")
+        self.assertEqual(it_wt_merged["zone"], "green")
+        self.assertEqual(it_wt_detached["zone"], "green")
+
+        # Now mutate main: reset back 1 commit (unmerging feat/merged-wt and moving main off detached HEAD),
+        # AND change landed.txt on main so green-will-drift no longer matches main (while stable.txt STILL matches!).
+        git(self.repo, "reset", "--hard", "HEAD~1")
+        commit_file(self.repo, "landed.txt", "v-changed-on-main\n", "fix: change landed.txt")
+
+        # Fresh scan confirms green-will-drift is now yellow.
+        rescan = self.scan(name="snap-toctou-rescan.json")
+        rescanned_drift = next(
+            it for it in rescan["items"] if it["category"] == "stash" and "green-will-drift" in it["details"]["subject"]
+        )
+        self.assertEqual(rescanned_drift["zone"], "yellow")
+
+        # Executing the stale snapshot MUST skip green-will-drift + both drifted green worktrees,
+        # while still cleanly dropping green-stays-valid (still matches main!) and yellow-confirmed!
+        cres = self.clean(
+            snap_main["snapshot_path"],
+            [
+                it_wt_merged["id"],
+                it_wt_detached["id"],
+                st_by_key["green-will-drift"]["id"],
+                st_by_key["green-stays-valid"]["id"],
+                st_by_key["yellow-confirmed"]["id"],
+            ],
+        )
+        cleaned_ids = {c["id"] for c in cres["cleaned"]}
+        skipped_by_id = {s["id"]: s["reason"] for s in cres["skipped"]}
+
+        self.assertEqual(cleaned_ids, {st_by_key["green-stays-valid"]["id"], st_by_key["yellow-confirmed"]["id"]})
+        self.assertIn(st_by_key["green-will-drift"]["id"], skipped_by_id)
+        self.assertIn("drifted", skipped_by_id[st_by_key["green-will-drift"]["id"]])
+        self.assertIn(it_wt_merged["id"], skipped_by_id)
+        self.assertIn("drifted", skipped_by_id[it_wt_merged["id"]])
+        self.assertIn(it_wt_detached["id"], skipped_by_id)
+        self.assertIn("drifted", skipped_by_id[it_wt_detached["id"]])
+
+        # Drifted stash and both drifted worktrees must remain intact!
+        self.assertTrue(wt_merged.is_dir())
+        self.assertTrue(wt_detached.is_dir())
+        live_stashes = git(self.repo, "stash", "list", "--format=%H").stdout.splitlines()
+        self.assertEqual(live_stashes, [st_by_key["green-will-drift"]["details"]["oid"]])
+
+        # 2. Green stash matched HEAD (feature branch != main): resetting HEAD must block drop on stale snapshot.
+        git(self.repo, "checkout", "-b", "feat/head-match")
+        (self.repo / "head_only.txt").write_text("v-head-only\n", encoding="utf-8")
+        git(self.repo, "stash", "push", "--include-untracked", "-m", "green-head-match", env_extra=old_env)
+        commit_file(self.repo, "head_only.txt", "v-head-only\n", "feat: head only", seconds_ago=3600)
+
+        snap_head = self.scan(name="snap-toctou-head.json")
+        it_head_stash = next(
+            it for it in snap_head["items"] if it["category"] == "stash" and "green-head-match" in it["details"]["subject"]
+        )
+        self.assertEqual(it_head_stash["zone"], "green")
+        self.assertEqual(it_head_stash["details"]["matched_target"], "HEAD")
+
+        git(self.repo, "reset", "--hard", "HEAD~1")
+        cres_head = self.clean(snap_head["snapshot_path"], [it_head_stash["id"]])
+        self.assertEqual(cres_head["summary"]["cleaned"], 0)
+        self.assertEqual(cres_head["summary"]["skipped"], 1)
+        self.assertIn("drifted", cres_head["skipped"][0]["reason"])
+        self.assertIn(it_head_stash["details"]["oid"], git(self.repo, "stash", "list", "--format=%H").stdout.splitlines())
+
 
 if __name__ == "__main__":
     unittest.main()
