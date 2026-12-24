@@ -66,11 +66,13 @@ flowchart LR
 
 ```bash
 # 方式一（Claude Code / Codex / OpenCode / Cursor 推荐）：克隆并同步软链接技能及原生只读子 Agent
-git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+# 国内推荐（Gitee 镜像，免代理直连；或改用 https://github.com/lastxuanain/ainward-skills.git）
+git clone https://gitee.com/lteworkplace/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --skills agent-review
 
 # 方式三（仅装技能 — 无宿主子 Agent 文件，按需懒加载 references/reviewer-charter.md 走回退路径）：
-npx skills add lastxuanain/ainward-skills --skill agent-review -g
+npx skills add https://gitee.com/lteworkplace/ainward-skills --skill agent-review -g
+# 或 GitHub 源：npx skills add lastxuanain/ainward-skills --skill agent-review -g
 ```
 
 **方式二（原生插件安装）**——含 Antigravity 根 `agents/agent-review.md`（直接克隆或 `~/.gemini/config/plugins.json`）与 Claude Code 的 `ainward-skills:agent-review`——详见[主仓库文档](../../README.zh-CN.md#快速安装)。

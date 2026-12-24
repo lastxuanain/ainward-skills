@@ -1,0 +1,55 @@
+name: Sync to Gitee Mirror
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+
+concurrency:
+  group: sync-gitee-mirror
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.repository == 'lastxuanain/ainward-skills'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout full Git history and tags
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+
+      - name: Ensure main branch and all tags are fetched
+        run: git fetch --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main --tags
+
+      - name: Configure SSH deploy key for Gitee
+        env:
+          GITEE_SSH_PRIVATE_KEY: ${{ secrets.GITEE_SSH_PRIVATE_KEY }}
+        run: |
+          if [ -z "$GITEE_SSH_PRIVATE_KEY" ]; then
+            echo "::error::Missing repository secret GITEE_SSH_PRIVATE_KEY"
+            exit 1
+          fi
+          mkdir -p ~/.ssh
+          chmod 700 ~/.ssh
+          printf '%s\n' "$GITEE_SSH_PRIVATE_KEY" | tr -d '\r' > ~/.ssh/gitee_sync
+          chmod 600 ~/.ssh/gitee_sync
+          ssh-keyscan -t ed25519,rsa gitee.com >> ~/.ssh/known_hosts
+          chmod 644 ~/.ssh/known_hosts
+
+      - name: Push main branch and tags to Gitee mirror
+        env:
+          GIT_SSH_COMMAND: ssh -i ~/.ssh/gitee_sync -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes
+        run: |
+          git remote remove gitee 2>/dev/null || true
+          git remote add gitee git@gitee.com:lteworkplace/ainward-skills.git
+          git push --force gitee refs/remotes/origin/main:refs/heads/main
+          git push --force gitee "refs/tags/*:refs/tags/*"
+
+      - name: Clean up SSH private key
+        if: always()
+        run: rm -f ~/.ssh/gitee_sync

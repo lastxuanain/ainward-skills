@@ -54,11 +54,13 @@ flowchart LR
 
 ```bash
 # 方式一（推荐）：克隆仓库后通过 scripts/link.sh 软链接本技能
-git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+# 国内推荐（Gitee 镜像，免代理直连；或改用 https://github.com/lastxuanain/ainward-skills.git）
+git clone https://gitee.com/lteworkplace/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --skills code-sync
 
 # 方式三（零克隆仅装技能）：通过 npx skills 全局安装本技能
-npx skills add lastxuanain/ainward-skills --skill code-sync -g
+npx skills add https://gitee.com/lteworkplace/ainward-skills --skill code-sync -g
+# 或 GitHub 源：npx skills add lastxuanain/ainward-skills --skill code-sync -g
 ```
 
 **方式二（原生插件安装，覆盖 Claude Code / Antigravity / Codex）**详见[主仓库文档](../../README.zh-CN.md#快速安装)。

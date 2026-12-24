@@ -1,6 +1,6 @@
 # Ainward Skills
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md) | [Gitee Mirror (国内镜像)](https://gitee.com/lteworkplace/ainward-skills)
 
 Low-cognitive-load, codebase-grounded, sharply scoped [Agent Skills](https://agentskills.io) for software engineering—compatible with Antigravity, Claude Code, Codex, OpenCode, and Cursor.
 

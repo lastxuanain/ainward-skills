@@ -1,8 +1,8 @@
 # Ainward Skills
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [GitHub 官方主仓](https://github.com/lastxuanain/ainward-skills) | [Gitee 国内镜像](https://gitee.com/lteworkplace/ainward-skills)
 
-一套**极低认知负担、基于真实代码证据、边界锋利**的开源工程化 [Agent Skills](https://agentskills.io)，兼容 Antigravity、Claude Code、Codex、OpenCode 与 Cursor。
+**Ainward Skills** 是一套**极低认知负担、基于真实代码证据、边界锋利**的开源工程化 [Agent Skills](https://agentskills.io) 套件（MIT 协议），兼容 **Antigravity、Claude Code、Codex、OpenCode 与 Cursor** 五大 AI 编程宿主。本套件包含 **7 个研发闭环与前端工艺技能**、**5 宿主原生只读代码审查子 Agent**、**零第三方依赖 Python 3 确定性 Git 脚本**与 **8 组公开黄金行为评测（[`evals/`](evals/README.md)）**；Gitee 镜像与 GitHub 主仓通过 GitHub Actions 自动实时同步，提交记录与版本标签完全一致，方便国内开发者免代理高速安装。
 
 ```mermaid
 flowchart LR
@@ -106,15 +106,25 @@ flowchart LR
 
 ## 快速安装
 
-**各宿主推荐路径（获得完整宿主层只读 `agent-review` 子 Agent）：**
-- **Claude Code**：方式一（`scripts/link.sh`）**或** 方式二（原生插件）
-- **Antigravity**：方式二（原生插件 — 直接克隆或通过 `~/.gemini/config/plugins.json` 复用已有克隆）
-- **Codex / OpenCode / Cursor**：方式一（`scripts/link.sh`）— 同步安装技能与各宿主原生只读审查子 Agent
+> **国内直连提示**：以下安装方式均优先提供 **Gitee 国内高速镜像**（免代理直连），也可随时替换为 GitHub 官方源。
+
+**五宿主兼容与只读隔离能力矩阵（选对安装路径以获得完整宿主层只读 `agent-review` 子 Agent）：**
+
+| AI 编程宿主 | 推荐安装路径 | 原生只读 `agent-review` 子 Agent | 宿主层只读隔离机制 | 国内免代理安装 |
+|------------|--------------|----------------------------------|--------------------|----------------|
+| **Claude Code** | 方式一（`scripts/link.sh`）**或** 方式二（原生插件） | 支持（[`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md)） | 禁用 `Write` / `Edit` / `NotebookEdit` | 支持 Gitee 克隆与插件市场 URL |
+| **Antigravity** | 方式二（原生插件 — 克隆或 `plugins.json`） | 支持（根 [`agents/agent-review.md`](agents/agent-review.md)） | 仅授 `read_file` / `run_command` / `manage_task` | 支持 Gitee 克隆 |
+| **Codex** | 方式一（`scripts/link.sh`，全量含子 Agent）；方式二仅装技能 | 支持（[`hosts/codex/agents/agent-review.toml`](hosts/codex/agents/agent-review.toml)） | OS 级 `sandbox_mode = "read-only"` | 支持 Gitee 克隆 |
+| **OpenCode** | 方式一（`scripts/link.sh`） | 支持（[`hosts/opencode/agents/agent-review.md`](hosts/opencode/agents/agent-review.md)） | `mode: subagent` + `edit: deny, task: deny` | 支持 Gitee 克隆 |
+| **Cursor** | 方式一（`scripts/link.sh`） | 支持（[`hosts/cursor/agents/agent-review.md`](hosts/cursor/agents/agent-review.md)） | `readonly: true` 只读子 Agent | 支持 Gitee 克隆 |
 
 ### 方式一：Git 克隆 + `scripts/link.sh`（Claude Code / Codex / OpenCode / Cursor 推荐 — `git pull` 即刻生效）
 
 ```bash
-git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
+# 国内推荐（Gitee 高速镜像，免代理直连）
+git clone https://gitee.com/lteworkplace/ainward-skills.git ~/ainward-skills
+# 或使用 GitHub 官方主仓：
+# git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 
 # 自动识别本机已安装的 Agent（Antigravity / Claude Code / Codex / OpenCode / Cursor）
 # 同步建立全部技能及对应宿主的原生只读 agent-review 子 Agent 软链接（Claude / Codex / OpenCode / Cursor）
@@ -134,22 +144,25 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 通过宿主原生插件体系一键安装版本化 7 合 1 技能套件：
 - **Claude Code**：安装全部 7 个技能并通过 `.claude-plugin/plugin.json` 的 `agents` 字段指向 [`hosts/claude/agents/agent-review.md`](hosts/claude/agents/agent-review.md)（禁用 `Write`/`Edit`/`NotebookEdit`）；插件模式下技能与子 Agent 带命名空间 `/ainward-skills:<skill>` 与 `ainward-skills:agent-review`。
 - **Antigravity**：安装全部 7 个技能并加载仓库根 [`agents/agent-review.md`](agents/agent-review.md)（`subagent: true`、`mainAgent: false`、`tools: [read_file, run_command, manage_task]`，不含 `write_file`/`edit_file`）。
-- **Codex**：通过 [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) 与 [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) 原生安装全部 7 个技能。*（Codex 插件目前仅打包 `skills/`，不自动注册自定义 `.toml` 子 Agent；如需 `~/.codex/agents/agent-review.toml` 的 OS 级 `sandbox_mode = "read-only"`，请优先使用方式一 `scripts/link.sh`。）*
+- **Codex**：通过 [`.agents/plugins/marketplace.json`](.agents/plugins/marketplace.json) 与 [`.codex-plugin/plugin.json`](.codex-plugin/plugin.json) 原生安装全部 7 个技能。*（Codex 插件目前仅打包 `skills/`，不自动注册自定义 `.toml` 子 Agent；国内免代理安装或需要 `~/.codex/agents/agent-review.toml` 的 OS 级 `sandbox_mode = "read-only"`，请优先使用方式一 `scripts/link.sh`。）*
 
 *（Claude Code 与 Antigravity 插件在宿主层禁用文件编辑工具，同时保留只读命令排查能力，并辅以 [`references/reviewer-charter.md`](skills/agent-review/references/reviewer-charter.md) 与前后 `git status` 校验。）*
 
 ```bash
 # Claude Code：添加 Marketplace 并安装插件
-/plugin marketplace add lastxuanain/ainward-skills
+#   国内镜像（显式 https:// 与 .git）：
+/plugin marketplace add https://gitee.com/lteworkplace/ainward-skills.git
+#   或 GitHub 官方源：
+# /plugin marketplace add lastxuanain/ainward-skills
 /plugin install ainward-skills@ainward-skills
 
 # Antigravity：注册包含根 plugin.json 的实体仓库目录（plugins/ 下的软链接不会被发现）
-#   (a) 直接克隆到插件目录：
-git clone https://github.com/lastxuanain/ainward-skills.git ~/.gemini/config/plugins/ainward-skills
+#   (a) 直接从 Gitee 国内镜像克隆到插件目录（或替换为 GitHub 地址）：
+git clone https://gitee.com/lteworkplace/ainward-skills.git ~/.gemini/config/plugins/ainward-skills
 #   (b) 或通过 ~/.gemini/config/plugins.json 复用已有本地克隆（如 ~/projects/ainward-skills），免二次克隆：
 #       { "entries": [{ "path": "~/projects", "include_only": ["ainward-skills"] }] }
 
-# Codex：添加 Marketplace 并安装插件（技能包）
+# Codex：添加 Marketplace 并安装插件（技能包，需 GitHub 网络；国内推荐直接用方式一）
 codex plugin marketplace add lastxuanain/ainward-skills
 codex plugin add ainward-skills@ainward-skills
 ```
@@ -159,11 +172,14 @@ codex plugin add ainward-skills@ainward-skills
 ### 方式三：使用 `npx skills` 仅装技能（零克隆快速体验）
 
 ```bash
-# 全局安装全套技能到已配置的 Agent（省略 -g 则仅安装到当前项目目录）
-npx skills add lastxuanain/ainward-skills -g
+# 国内推荐（从 Gitee 镜像全局安装全套技能，省略 -g 则仅安装到当前项目目录）
+npx skills add https://gitee.com/lteworkplace/ainward-skills -g
 
 # 或按需全局选装（如纯后端环境跳过自动触发的 frontend-craft）
-npx skills add lastxuanain/ainward-skills --skill plan-review --skill agent-review --skill code-sync --skill repo-clean -g
+npx skills add https://gitee.com/lteworkplace/ainward-skills --skill plan-review --skill agent-review --skill code-sync --skill repo-clean -g
+
+# 也可从 GitHub 官方主仓安装：
+# npx skills add lastxuanain/ainward-skills -g
 
 npx skills update   # 后续同步更新
 ```
@@ -177,6 +193,28 @@ npx skills update   # 后续同步更新
 - **Proposal / Result-First（极低认知负担）**：拒绝连环多选题审讯与八股公文墙——次级取舍由 AI 先给推荐解，无冲突直奔结果，仅在真正需要人类判断的硬分歧或风险点停下拍板。
 - **Codebase-Grounded（拿真实代码证据说话）**：所有方案纠偏、改动交底与缺陷报告均绑定可点击代码文件与行号定位；未实际运行的测试一律坦诚标记 `Not verified`，绝不捏造通过。
 - **Isolated Verification（零偏见审查与并行安全）**：通过独立只读子 Agent 剥离实现者确认偏见，通过会话级范围硬锁定与隔离 `git worktree` 杜绝并行开发串线。
+
+---
+
+## 常见问题与典型场景（FAQ）
+
+### AI 写代码经常“修 A 坏 B”或改完直接自夸通过，如何实现独立代码审查？
+使用 [`agent-review`](skills/agent-review/README.zh-CN.md)（触发词 `/agent-review` 或 `"独立审查"`）。它会剥离写代码会话中的作者解释，派发独立只读子 Agent 沿**上游调用方、下游副作用与横向共享工具链**执行三维调用图排查；同时通过 5 宿主原生只读适配器（如 Codex OS 级 `sandbox_mode = "read-only"`、Cursor `readonly: true`、Claude Code 禁用 `Write/Edit`）保证审查绝不改仓，无问题 3 行收工，检出 `P0/P1` 阻断项提供一键修复闭环。
+
+### 怎么防止 AI 还没理解真实需求就直接动手乱改代码（XY 问题）？
+编码前调用 [`plan-review`](skills/plan-review/README.zh-CN.md)（触发词 `/plan-review` 或 `"方案评审"`）。它会先只读检索真实源码与测试脚本，用 2–3 句大白话还原真实痛点与目标、带代码行号戳穿重复造轮子或架构冲突，仅对真分歧提问，并在**未获显式确认前严格保持只读**，交付单条自包含的四要素完整计划（全量文件清单、有序步骤、可执行验收命令）。
+
+### AI 生成的前端页面“AI 味”很重、跨页样式割裂怎么解决？
+启用 [`frontend-craft`](skills/frontend-craft/README.zh-CN.md)（新建/重构 UI 自动触发，或 `/frontend-craft`、`"去 AI 味"`）。它先侦察仓库既有 Token、布局壳与公共表格/弹窗组件，拦截蓝紫霓虹渐变、套娃发光卡片和 Emoji 图标，并强制落地 `Loading / Empty / Error / Overflow / Pending` 异步五态、中文输入法回车防误提交（`isComposing || keyCode === 229`）与 React/Vue/Svelte 状态边界。
+
+### 多分支或并发多 AI 会话开发时，如何安全跨分支同步代码与清理残留 worktree？
+用 [`code-sync`](skills/code-sync/README.zh-CN.md) 与 [`repo-clean`](skills/repo-clean/README.zh-CN.md) 组合闭环。两者均以**零依赖 Python 3 脚本**执行确定性 Git 操作（全程 `--no-optional-locks` 不干扰并行会话锁）：`code-sync` 在隔离临时 `worktree` 按目标架构语义移植并经 `0600` 状态快照与 `finish --snapshot` 防漂移核验提交；`repo-clean` 通过 `.env` SHA-256 比对、私有 marker 识别与删前持久备份实现 `🟢` 一键安全清理并输出 Commit SHA 恢复回执。
+
+### Ainward Skills 和普通的 Prompt 提示词模板集合有什么区别？
+普通 Prompt 集合只有文本指令、缺乏确定性防线且容易膨胀常驻上下文。Ainward Skills 把高风险 Git/清理操作下沉到零依赖 Python 脚本与 TOCTOU 防漂移核验，把代码审查隔离到 5 宿主原生只读子 Agent，通过 CI 门禁将全部 7 个技能的常驻描述严格控制在 2,000 字符以内，并内置 8 组可复现的公开对抗红线评测集（[`evals/`](evals/README.md)）。
+
+### 国内网络访问 GitHub 不稳定，如何免代理安装并保持与主仓同步？
+直接使用官方国内镜像 [`https://gitee.com/lteworkplace/ainward-skills`](https://gitee.com/lteworkplace/ainward-skills)（支持 `git clone`、`scripts/link.sh`、Claude Code `/plugin marketplace add https://gitee.com/lteworkplace/ainward-skills.git` 及 `npx skills add https://gitee.com/lteworkplace/ainward-skills -g`）。GitHub 主仓每次推送 `main` 分支或发布 `v*` 版本标签时，GitHub Actions 都会自动把完整历史与标签镜像同步到 Gitee，执行 `git pull` 即可零延迟跟进最新版。
 
 ---
 
@@ -222,4 +260,4 @@ ainward-skills/
 └── tests/                  # 脚本、link.sh、插件、evals 与 Skill 规范自动化校验及冒烟清单
 ```
 
-套件级变更记录见 [CHANGELOG.md](CHANGELOG.md)。欢迎通过 [Issues](https://github.com/lastxuanain/ainward-skills/issues) 或 PR 交流共建。本项目遵循 **[MIT 许可证](LICENSE)** 发布。
+套件级变更记录见 [CHANGELOG.md](CHANGELOG.md)。欢迎通过 [GitHub Issues](https://github.com/lastxuanain/ainward-skills/issues) 或 [Gitee Issues](https://gitee.com/lteworkplace/ainward-skills/issues) 交流共建。本项目遵循 **[MIT 许可证](LICENSE)** 发布。
