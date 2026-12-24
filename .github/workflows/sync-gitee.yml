@@ -24,7 +24,7 @@ jobs:
           fetch-tags: true
 
       - name: Ensure main branch and all tags are fetched
-        run: git fetch --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main --tags
+        run: git fetch --force --no-recurse-submodules origin +refs/heads/main:refs/remotes/origin/main --tags
 
       - name: Configure SSH deploy key for Gitee
         env:
