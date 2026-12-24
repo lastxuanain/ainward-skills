@@ -118,6 +118,8 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.repo.mkdir()
 
         git(self.repo, "init", "-b", "main")
+        git(self.repo, "config", "user.name", "Tester")
+        git(self.repo, "config", "user.email", "tester@example.com")
         commit_file(
             self.repo,
             ".gitignore",

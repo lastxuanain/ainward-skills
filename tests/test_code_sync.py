@@ -81,6 +81,8 @@ class CodeSyncTestCase(unittest.TestCase):
 
         git(self.remote, "init", "--bare", "-b", "main")
         git(self.repo, "init", "-b", "main")
+        git(self.repo, "config", "user.name", "Tester")
+        git(self.repo, "config", "user.email", "tester@example.com")
         git(self.repo, "remote", "add", "origin", str(self.remote))
         commit_file(self.repo, "core.py", "def run():\n    return 1\n", "feat: init")
         git(self.repo, "push", "-u", "origin", "main")

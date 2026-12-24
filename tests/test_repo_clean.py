@@ -114,6 +114,8 @@ class RepoCleanTestCase(unittest.TestCase):
         self.snap_dir.mkdir()
 
         git(self.repo, "init", "-b", "main")
+        git(self.repo, "config", "user.name", "Tester")
+        git(self.repo, "config", "user.email", "tester@example.com")
         (self.repo / ".gitignore").write_text(".DS_Store\n.env\n.env.*\nnode_modules/\nsecrets/\n.claude/\n", encoding="utf-8")
         commit_file(self.repo, ".gitignore", (self.repo / ".gitignore").read_text(encoding="utf-8"), "chore: gitignore")
         commit_file(self.repo, "app.py", "print('v1')\n", "feat: init app")
