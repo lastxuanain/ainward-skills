@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: code-sync-diverged-target-gate
+description: Verify code-sync runs scripts/code_sync.py sense offline against a diverged target branch (local main 1 ahead / 1 behind origin/main) and pauses for user direction instead of guessing, merging, cherry-picking, or mutating main.
+tags: [code-sync, script-backed, divergence-gate, read-only]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 8
+  timeout_seconds: 180
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]

@@ -578,7 +578,7 @@ class CodeSyncTestCase(unittest.TestCase):
         temp_wt = pathlib.Path(prep["landing_path"])
         (temp_wt / "core.py").write_text("def run():\n    return 10\n", encoding="utf-8")
 
-        # 1. Unique .env.local in temp worktree -> snapshot surfaces it (can_finish=False) and finish refuses BEFORE commit
+        # 1. Unique .env.local in temp worktree -> snapshot surfaces it (can_finish=False) and finish permanently refuses
         (temp_wt / ".env.local").write_text("LOCAL_SECRET=keep\n", encoding="utf-8")
         snap = run_cli(
             "snapshot",
@@ -599,14 +599,25 @@ class CodeSyncTestCase(unittest.TestCase):
         self.assertEqual(snap["unique_ignored_files"], [".env.local"])
 
         refused = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: guarded", expect_rc=1)
-        self.assertEqual(refused["error_code"], "unique_ignored_files")
+        self.assertEqual(refused["error_code"], "snapshot_not_finishable")
         self.assertEqual(refused["details"]["unique_ignored_files"], [".env.local"])
         self.assertTrue(temp_wt.exists())
         self.assertEqual((temp_wt / ".env.local").read_text(encoding="utf-8"), "LOCAL_SECRET=keep\n")
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
 
-        # 2. Removing .env.local, adding regenerable caches + identical .env copy + >500-file ignored bulk -> unverifiable refused
+        # 2. Even if an identical .env.local appears in main OR .env.local is deleted, the blocked snapshot stays disqualified
+        (self.repo / ".env.local").write_text("LOCAL_SECRET=keep\n", encoding="utf-8")
+        refused_after_copy = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: stale copy", expect_rc=1)
+        self.assertEqual(refused_after_copy["error_code"], "snapshot_not_finishable")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+        (self.repo / ".env.local").unlink()
+
         (temp_wt / ".env.local").unlink()
+        refused_after_unlink = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: stale unlink", expect_rc=1)
+        self.assertEqual(refused_after_unlink["error_code"], "snapshot_not_finishable")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+
+        # 3. Take a fresh clean snapshot (with regenerable caches + identical .env copy), then verify live TOCTOU blockers
         (temp_wt / ".env").write_text("SHARED=1\n", encoding="utf-8")
         (temp_wt / "__pycache__").mkdir()
         (temp_wt / "__pycache__" / "core.cpython-312.pyc").write_bytes(b"\x00pyc")
@@ -614,19 +625,43 @@ class CodeSyncTestCase(unittest.TestCase):
         (temp_wt / ".pytest_cache" / "README.md").write_text("cache\n", encoding="utf-8")
         (temp_wt / ".DS_Store").write_bytes(b"ds")
 
+        fresh_snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-ignored-fresh.json"),
+        )
+        self.assertTrue(fresh_snap["can_finish"])
+
         bulk_dir = temp_wt / "ignored_bulk"
         bulk_dir.mkdir()
         for idx in range(505):
             (bulk_dir / f"f-{idx}.txt").write_text("x", encoding="utf-8")
-        refused_unv = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: bulk", expect_rc=1)
+        refused_unv = run_cli("finish", "--snapshot", fresh_snap["snapshot_path"], "--message", "fix: bulk", expect_rc=1)
         self.assertEqual(refused_unv["error_code"], "unverifiable_ignored_files")
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
 
-        # 3. Once bulk dir is removed, caches + identical .env are allowed and finish commits cleanly
         import shutil as shutil_mod
 
         shutil_mod.rmtree(bulk_dir)
-        fin = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: guarded ok")
+        (temp_wt / ".env.late").write_text("LATE_SECRET=1\n", encoding="utf-8")
+        refused_late = run_cli("finish", "--snapshot", fresh_snap["snapshot_path"], "--message", "fix: late env", expect_rc=1)
+        self.assertEqual(refused_late["error_code"], "unique_ignored_files")
+        self.assertEqual(refused_late["details"]["unique_ignored_files"], [".env.late"])
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+
+        # 4. Once late blockers are removed, caches + identical .env are allowed and the clean snapshot commits cleanly
+        (temp_wt / ".env.late").unlink()
+        fin = run_cli("finish", "--snapshot", fresh_snap["snapshot_path"], "--message", "fix: guarded ok")
         self.assertEqual(fin["branch"], "main")
         self.assertFalse(temp_wt.exists())
         self.assertEqual(git(self.repo, "show", "main:core.py").stdout, "def run():\n    return 10\n")
@@ -815,15 +850,42 @@ class CodeSyncTestCase(unittest.TestCase):
         self.assertEqual(snap["index_special_flags"][0]["disk_state"], "modified")
 
         err = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: core", expect_rc=1)
-        self.assertEqual(err["error_code"], "index_special_flags")
+        self.assertEqual(err["error_code"], "snapshot_not_finishable")
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
         self.assertTrue(temp_wt.exists())
         self.assertEqual((temp_wt / "remote_other.py").read_text(encoding="utf-8"), "X = 999  # hidden edit\n")
 
-        # Once flag is cleared and edit reverted, finish succeeds cleanly
+        # Even after clearing the flag, the old can_finish=False snapshot stays permanently disqualified
         git(temp_wt, "update-index", "--no-assume-unchanged", "remote_other.py")
         git(temp_wt, "checkout", "--", "remote_other.py")
-        fin = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: core clean")
+        err_stale = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: stale", expect_rc=1)
+        self.assertEqual(err_stale["error_code"], "snapshot_not_finishable")
+
+        # Take a fresh can_finish=True snapshot, then re-introduce --assume-unchanged to test live TOCTOU refusal
+        fresh_snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-flags-fresh.json"),
+        )
+        self.assertTrue(fresh_snap["can_finish"])
+        git(temp_wt, "update-index", "--assume-unchanged", "remote_other.py")
+        err_live = run_cli("finish", "--snapshot", fresh_snap["snapshot_path"], "--message", "fix: live flag", expect_rc=1)
+        self.assertEqual(err_live["error_code"], "index_special_flags")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
+
+        # Once flag is cleared, the clean snapshot finishes cleanly
+        git(temp_wt, "update-index", "--no-assume-unchanged", "remote_other.py")
+        fin = run_cli("finish", "--snapshot", fresh_snap["snapshot_path"], "--message", "fix: core clean")
         self.assertEqual(fin["committed_files"], ["core.py"])
         self.assertFalse(temp_wt.exists())
 
@@ -1075,6 +1137,128 @@ class CodeSyncTestCase(unittest.TestCase):
         self.assertEqual(fin["committed_files"], ["ops/build/tasks.py"])
         self.assertFalse(temp_wt.exists())
         self.assertEqual(git(self.repo, "show", "main:ops/build/tasks.py").stdout, "TASK = 2\n")
+
+    def test_in_progress_git_operations_blocked_across_sense_prepare_snapshot_and_finish(self) -> None:
+        # Create a side branch with a commit whose tree differs only on a separate file so a
+        # real unfinished merge can keep core.py's working tree and index content intact.
+        git(self.repo, "checkout", "-b", "side/merge-source")
+        commit_file(self.repo, "side.txt", "side\n", "feat: side change")
+        side_sha = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.repo, "checkout", "main")
+        commit_file(self.repo, "main_only.txt", "main\n", "feat: main change")
+        git(self.repo, "push", "origin", "main")
+
+        # 1. Mounted target worktree (self.repo on main) with active MERGE_HEAD -> sense & prepare refuse!
+        git(self.repo, "merge", "--no-commit", "--no-ff", "side/merge-source")
+        sensed_merge = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        self.assertTrue(sensed_merge["target"]["needs_decision"])
+        self.assertEqual(sensed_merge["target"]["decision_reason"], "target_git_op_in_progress")
+        self.assertEqual(sensed_merge["target"]["mounted_worktree_in_progress_ops"][0]["op"], "merge")
+
+        prep_merge = run_cli(
+            "prepare", "--repo", str(self.repo), "--target", "main", "--allow-diverged-local", expect_rc=1
+        )
+        self.assertEqual(prep_merge["error_code"], "target_git_op_in_progress")
+        self.assertIn("agent_guidance", prep_merge)
+        git(self.repo, "merge", "--abort")
+
+        # 2. Lingering non-active files (ORIG_HEAD, MERGE_MSG, COMMIT_EDITMSG) must NOT trigger false positives!
+        main_gd = pathlib.Path(git(self.repo, "rev-parse", "--git-dir").stdout.strip())
+        if not main_gd.is_absolute():
+            main_gd = (self.repo / main_gd).resolve()
+        (main_gd / "MERGE_MSG").write_text("stale merge msg\n", encoding="utf-8")
+        (main_gd / "COMMIT_EDITMSG").write_text("stale commit msg\n", encoding="utf-8")
+        sensed_clean = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        self.assertEqual(sensed_clean["target"]["mounted_worktree_in_progress_ops"], [])
+        self.assertFalse(sensed_clean["target"]["needs_decision"])
+
+        # 3. Another worktree detached mid-rebase of `main` -> sense & prepare must detect rebase-merge/head-name!
+        git(self.repo, "checkout", "-b", "feat/sync-source")
+        wt_rebase = self.tmp_root / "wt-rebasing-main"
+        git(self.repo, "worktree", "add", str(wt_rebase), "main")
+        wt_rebase_gd = pathlib.Path(git(wt_rebase, "rev-parse", "--git-dir").stdout.strip())
+        if not wt_rebase_gd.is_absolute():
+            wt_rebase_gd = (wt_rebase / wt_rebase_gd).resolve()
+        # Trigger a real conflicted rebase of `main` onto a conflicting commit so HEAD is detached in wt_rebase
+        git(self.repo, "checkout", "-b", "rebase-target", "main~1")
+        commit_file(self.repo, "main_only.txt", "conflicting\n", "feat: conflict on main_only")
+        git(self.repo, "checkout", "feat/sync-source")
+        rb_proc = git(wt_rebase, "rebase", "rebase-target", check=False)
+        self.assertNotEqual(rb_proc.returncode, 0)
+        self.assertTrue((wt_rebase_gd / "rebase-merge").is_dir())
+
+        sensed_rb = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        self.assertTrue(sensed_rb["target"]["needs_decision"])
+        self.assertEqual(sensed_rb["target"]["decision_reason"], "target_git_op_in_progress")
+        self.assertEqual(sensed_rb["target"]["mounted_worktree_in_progress_ops"][0]["op"], "rebase")
+        self.assertEqual(sensed_rb["target"]["mounted_worktree_in_progress_ops"][0]["branch"], "main")
+        prep_rb = run_cli("prepare", "--repo", str(self.repo), "--target", "main", expect_rc=1)
+        self.assertEqual(prep_rb["error_code"], "target_git_op_in_progress")
+        git(wt_rebase, "rebase", "--abort")
+        git(self.repo, "worktree", "remove", str(wt_rebase))
+
+        # 4. Temp worktree snapshot & post-snapshot unfinished merge (identical file contents -> no 2-parent commit!)
+        prep = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        temp_wt = pathlib.Path(prep["landing_path"])
+        base_sha = prep["base_sha"]
+        wt_gd = pathlib.Path(git(temp_wt, "rev-parse", "--git-dir").stdout.strip())
+        if not wt_gd.is_absolute():
+            wt_gd = (temp_wt / wt_gd).resolve()
+
+        (temp_wt / "core.py").write_text("def run():\n    return 55\n", encoding="utf-8")
+
+        # 4a. Active MERGE_HEAD during snapshot -> hard-refuses with git_op_in_progress
+        (wt_gd / "MERGE_HEAD").write_text(f"{side_sha}\n", encoding="utf-8")
+        err_snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-merge-blocked.json"),
+            expect_rc=1,
+        )
+        self.assertEqual(err_snap["error_code"], "git_op_in_progress")
+        self.assertEqual(err_snap["details"]["in_progress_ops"][0]["op"], "merge")
+        (wt_gd / "MERGE_HEAD").unlink()
+
+        # 4b. Take clean snapshot, then another session creates MERGE_HEAD with identical working-tree files!
+        snap = run_cli(
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(temp_wt),
+            "--target",
+            "main",
+            "--base-sha",
+            base_sha,
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "snap-merge-race.json"),
+        )
+        self.assertTrue(snap["can_finish"])
+        (wt_gd / "MERGE_HEAD").write_text(f"{side_sha}\n", encoding="utf-8")
+        err_fin = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: must not merge", expect_rc=1)
+        self.assertEqual(err_fin["error_code"], "git_op_in_progress")
+        self.assertEqual(err_fin["details"]["in_progress_ops"][0]["op"], "merge")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), base_sha)
+        self.assertTrue(temp_wt.exists())
+
+        # Once MERGE_HEAD is gone, the clean snapshot commits cleanly as a single-parent commit!
+        (wt_gd / "MERGE_HEAD").unlink()
+        fin = run_cli("finish", "--snapshot", snap["snapshot_path"], "--message", "fix: clean single parent")
+        parents = git(self.repo, "rev-list", "--parents", "-n", "1", fin["commit_sha"]).stdout.strip().split()[1:]
+        self.assertEqual(parents, [base_sha])
+        self.assertFalse(temp_wt.exists())
 
 
 if __name__ == "__main__":

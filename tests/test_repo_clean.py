@@ -1539,6 +1539,205 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertIn("drifted", cres_head["skipped"][0]["reason"])
         self.assertIn(it_head_stash["details"]["oid"], git(self.repo, "stash", "list", "--format=%H").stdout.splitlines())
 
+    def test_in_progress_git_operations_protected_at_scan_and_clean_toctou(self) -> None:
+        # Prepare a real side commit for merge/rebase/bisect and merged branches to guard.
+        commit_file(self.repo, "base_a.txt", "v1\n", "feat: base a", seconds_ago=7200)
+        commit_file(self.repo, "base_b.txt", "v1\n", "feat: base b", seconds_ago=7000)
+
+        git(self.repo, "checkout", "-b", "side/for-merge")
+        commit_file(self.repo, "side_merge.txt", "side\n", "feat: side merge", seconds_ago=6800)
+        git(self.repo, "checkout", "main")
+
+        # Create branches for rebase and bisect tests (old enough to be green if unprotected!)
+        for bname in ("feat/rebasing-merged", "feat/bisecting-merged"):
+            git(self.repo, "branch", bname, "main~1")
+            backdate_branch_reflog(self.repo, bname, 3600)
+
+        # Create a real merged idle branch (green!) whose commit touches late_only.txt so
+        # a post-scan rebase onto a conflicting branch pauses with rebase-merge/head-name!
+        git(self.repo, "checkout", "-b", "feat/late-rebase", "main~1")
+        commit_file(self.repo, "late_only.txt", "branch-late\n", "feat: late branch change", seconds_ago=6900)
+        git(self.repo, "checkout", "main")
+        git(self.repo, "merge", "--no-ff", "feat/late-rebase", "-m", "merge feat/late-rebase")
+        backdate_branch_reflog(self.repo, "feat/late-rebase", 3600)
+        backdate_branch_reflog(self.repo, "main", 3600)
+
+        # Create conflict target branch for real paused rebase
+        git(self.repo, "checkout", "-b", "rebase-conflict-onto", "main~2")
+        commit_file(self.repo, "base_b.txt", "conflict-version\n", "feat: conflict base_b", seconds_ago=6600)
+        git(self.repo, "checkout", "main")
+
+        # Worktrees for Case 1 (active operations present at scan time)
+        wt_merge_scan = self.tmp_root / "wt-merge-at-scan"
+        wt_rebase_scan = self.tmp_root / "wt-rebase-at-scan"
+        wt_bisect_scan = self.tmp_root / "wt-bisect-at-scan"
+        wt_commit_scan = self.tmp_root / "wt-commit-at-scan"
+        wt_clean_orig = self.tmp_root / "wt-clean-with-orig-head"
+
+        git(self.repo, "worktree", "add", "--detach", str(wt_merge_scan), "main")
+        git(self.repo, "worktree", "add", str(wt_rebase_scan), "feat/rebasing-merged")
+        git(self.repo, "worktree", "add", str(wt_bisect_scan), "feat/bisecting-merged")
+        git(self.repo, "worktree", "add", "--detach", str(wt_commit_scan), "main")
+        git(self.repo, "worktree", "add", "--detach", str(wt_clean_orig), "main")
+
+        # Worktrees for Case 2 (clean 1h-idle green at scan time, concurrent ops start BEFORE clean!)
+        wt_merge_toctou = self.tmp_root / "wt-merge-toctou"
+        wt_commit_toctou = self.tmp_root / "wt-commit-toctou"
+        git(self.repo, "worktree", "add", "--detach", str(wt_merge_toctou), "main")
+        git(self.repo, "worktree", "add", "--detach", str(wt_commit_toctou), "main")
+
+        # Add a commit on feat/rebasing-merged touching base_b.txt so rebase onto rebase-conflict-onto pauses!
+        commit_file(wt_rebase_scan, "base_b.txt", "branch-version\n", "feat: branch base_b", seconds_ago=6500)
+        # Merge it back into main? Not needed—even as an unmerged/yellow candidate it must stay protected out of items!
+
+        # 1a. Real unfinished merge on wt_merge_scan
+        git(wt_merge_scan, "merge", "--no-commit", "--no-ff", "side/for-merge")
+        # 1b. Real paused rebase on wt_rebase_scan (HEAD becomes detached; head-name holds feat/rebasing-merged)
+        rb_scan = git(wt_rebase_scan, "rebase", "rebase-conflict-onto", check=False)
+        self.assertNotEqual(rb_scan.returncode, 0)
+        # 1c. Real active bisect on wt_bisect_scan (BISECT_START holds feat/bisecting-merged)
+        git(wt_bisect_scan, "bisect", "start", "HEAD", "HEAD~1")
+        # 1d. Completed commit/merge leftover files on wt_clean_orig -> must NOT false-positive!
+        clean_gd = pathlib.Path(git(wt_clean_orig, "rev-parse", "--git-dir").stdout.strip())
+        if not clean_gd.is_absolute():
+            clean_gd = (wt_clean_orig / clean_gd).resolve()
+        (clean_gd / "ORIG_HEAD").write_text(git(self.repo, "rev-parse", "main").stdout, encoding="utf-8")
+        (clean_gd / "COMMIT_EDITMSG").write_text("old commit\n", encoding="utf-8")
+        (clean_gd / "MERGE_MSG").write_text("old merge\n", encoding="utf-8")
+
+        for wt in (
+            wt_merge_scan,
+            wt_rebase_scan,
+            wt_bisect_scan,
+            wt_commit_scan,
+            wt_clean_orig,
+            wt_merge_toctou,
+            wt_commit_toctou,
+        ):
+            backdate_worktree_admin(wt, 3600)
+
+        # 1e. Real `git commit -a` waiting on GIT_EDITOR (holding real index.lock!) in wt_commit_scan
+        editor_sh = self.tmp_root / "block_editor.sh"
+        editor_sh.write_text("#!/bin/sh\ntouch \"$READY_FILE\"\nsleep 30\n", encoding="utf-8")
+        editor_sh.chmod(0o755)
+
+        def start_live_commit(wt: pathlib.Path, ready_file: pathlib.Path) -> subprocess.Popen:
+            (wt / "base_a.txt").write_text(f"editing-{wt.name}\n", encoding="utf-8")
+            env = {**os.environ, "GIT_EDITOR": str(editor_sh), "READY_FILE": str(ready_file)}
+            proc = subprocess.Popen(
+                ["git", "-C", str(wt), "commit", "-a"],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+            )
+            for _ in range(100):
+                if ready_file.exists():
+                    break
+                time.sleep(0.05)
+            self.assertTrue(ready_file.exists(), f"GIT_EDITOR did not start for {wt}")
+            return proc
+
+        live_procs: list[subprocess.Popen] = []
+        try:
+            proc_scan = start_live_commit(wt_commit_scan, self.tmp_root / "ready-scan")
+            live_procs.append(proc_scan)
+            commit_scan_gd = pathlib.Path(git(wt_commit_scan, "rev-parse", "--git-dir").stdout.strip())
+            if not commit_scan_gd.is_absolute():
+                commit_scan_gd = (wt_commit_scan / commit_scan_gd).resolve()
+            self.assertTrue((commit_scan_gd / "index.lock").exists())
+
+            scan_res = self.scan(scope="git", name="scan-in-progress.json")
+            item_wt_names = {it["name"] for it in scan_res["items"] if it["category"] == "worktree"}
+            item_br_names = {it["name"] for it in scan_res["items"] if it["category"] == "branch"}
+
+            # All 4 active-op worktrees excluded from items and listed in protected_in_progress_worktrees!
+            for busy in (wt_merge_scan, wt_rebase_scan, wt_bisect_scan, wt_commit_scan):
+                self.assertNotIn(busy.name, item_wt_names)
+            protected_paths = {p["path"] for p in scan_res["summary"]["protected_in_progress_worktrees"]}
+            for busy in (wt_merge_scan, wt_rebase_scan, wt_bisect_scan, wt_commit_scan):
+                self.assertIn(str(busy.resolve()), protected_paths)
+
+            # Branches under active rebase or bisect must be excluded from branch candidates!
+            self.assertNotIn("feat/rebasing-merged", item_br_names)
+            self.assertNotIn("feat/bisecting-merged", item_br_names)
+
+            # Clean worktree with ORIG_HEAD/COMMIT_EDITMSG/MERGE_MSG & both TOCTOU worktrees & feat/late-rebase are green!
+            it_orig = self.find_item(scan_res, "worktree", wt_clean_orig.name)
+            it_merge_toctou = self.find_item(scan_res, "worktree", wt_merge_toctou.name)
+            it_commit_toctou = self.find_item(scan_res, "worktree", wt_commit_toctou.name)
+            it_late_branch = self.find_item(scan_res, "branch", "feat/late-rebase")
+            self.assertEqual(it_orig["zone"], "green")
+            self.assertEqual(it_merge_toctou["zone"], "green")
+            self.assertEqual(it_commit_toctou["zone"], "green")
+            self.assertEqual(it_late_branch["zone"], "green")
+
+            # Case 2: Start real concurrent operations AFTER scan, BEFORE clean!
+            # 2a. Unfinished merge on wt_merge_toctou (even with clean working tree / MERGE_HEAD only)
+            git(wt_merge_toctou, "merge", "--no-commit", "--no-ff", "side/for-merge")
+            wt_merge_toctou_gd = pathlib.Path(git(wt_merge_toctou, "rev-parse", "--git-dir").stdout.strip())
+            if not wt_merge_toctou_gd.is_absolute():
+                wt_merge_toctou_gd = (wt_merge_toctou / wt_merge_toctou_gd).resolve()
+
+            # 2b. Real `git commit -a` waiting on GIT_EDITOR holding index.lock in wt_commit_toctou
+            proc_toctou = start_live_commit(wt_commit_toctou, self.tmp_root / "ready-toctou")
+            live_procs.append(proc_toctou)
+            wt_commit_toctou_gd = pathlib.Path(git(wt_commit_toctou, "rev-parse", "--git-dir").stdout.strip())
+            if not wt_commit_toctou_gd.is_absolute():
+                wt_commit_toctou_gd = (wt_commit_toctou / wt_commit_toctou_gd).resolve()
+            self.assertTrue((wt_commit_toctou_gd / "index.lock").exists())
+
+            # 2c. Real paused rebase of feat/late-rebase in a new linked worktree AFTER scan!
+            wt_late_rb = self.tmp_root / "wt-late-rebase"
+            git(self.repo, "worktree", "add", str(wt_late_rb), "feat/late-rebase")
+            git(self.repo, "checkout", "-b", "late-conflict-onto", "feat/late-rebase~1")
+            commit_file(self.repo, "late_only.txt", "conflicting-late\n", "feat: conflict late_only", seconds_ago=6300)
+            git(self.repo, "checkout", "main")
+            rb_late = git(wt_late_rb, "rebase", "late-conflict-onto", check=False)
+            self.assertNotEqual(rb_late.returncode, 0)
+
+            clean_res = self.clean(
+                scan_res["snapshot_path"],
+                [it_orig["id"], it_merge_toctou["id"], it_commit_toctou["id"], it_late_branch["id"]],
+            )
+            self.assertEqual([c["id"] for c in clean_res["cleaned"]], [it_orig["id"]])
+            self.assertFalse(wt_clean_orig.exists())
+
+            skipped_by_id = {s["id"]: s["reason"] for s in clean_res["skipped"]}
+            self.assertIn("active git operation in progress", skipped_by_id[it_merge_toctou["id"]])
+            self.assertIn("MERGE_HEAD", skipped_by_id[it_merge_toctou["id"]])
+            self.assertIn("active git operation in progress", skipped_by_id[it_commit_toctou["id"]])
+            self.assertIn("index.lock", skipped_by_id[it_commit_toctou["id"]])
+            self.assertEqual(skipped_by_id[it_late_branch["id"]], "protected branch")
+
+            # Both worktrees AND their private git admin dirs + the rebasing branch MUST survive completely intact!
+            self.assertTrue(wt_merge_toctou.is_dir())
+            self.assertTrue(wt_merge_toctou_gd.is_dir())
+            self.assertTrue(wt_commit_toctou.is_dir())
+            self.assertTrue(wt_commit_toctou_gd.is_dir())
+            self.assertTrue((wt_commit_toctou_gd / "index.lock").exists())
+            self.assertIsNone(proc_toctou.poll())
+            self.assertEqual(
+                git(self.repo, "rev-parse", "--verify", "refs/heads/feat/late-rebase").returncode,
+                0,
+            )
+        finally:
+            for p in live_procs:
+                if p.poll() is None:
+                    p.kill()
+                p.wait()
+                if p.stdout is not None:
+                    p.stdout.close()
+                if p.stderr is not None:
+                    p.stderr.close()
+            for wt in (wt_merge_scan, wt_merge_toctou):
+                git(wt, "merge", "--abort", check=False)
+            for wt in (wt_rebase_scan,):
+                git(wt, "rebase", "--abort", check=False)
+            git(wt_bisect_scan, "bisect", "reset", check=False)
+            if (self.tmp_root / "wt-late-rebase").exists():
+                git(self.tmp_root / "wt-late-rebase", "rebase", "--abort", check=False)
+
 
 if __name__ == "__main__":
     unittest.main()

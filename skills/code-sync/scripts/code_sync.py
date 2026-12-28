@@ -496,6 +496,109 @@ def format_index_special_flags(entries: Sequence[Dict[str, Any]]) -> str:
     return ", ".join(parts)
 
 
+def detect_in_progress_git_ops(wt_path: str, *, include_index_lock: bool = True) -> List[Dict[str, Any]]:
+    """Detect active Git operations or locks in a worktree's gitdir (fail-closed if unreadable)."""
+    gd_proc = run_git(wt_path, ["rev-parse", "--git-dir"])
+    if gd_proc.returncode != 0 or not gd_proc.stdout.strip():
+        return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
+    raw_gd = gd_proc.stdout.strip()
+    wt_git_dir = realpath_str(raw_gd if os.path.isabs(raw_gd) else os.path.join(wt_path, raw_gd))
+    if not os.path.isdir(wt_git_dir):
+        return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
+
+    def read_branch_hint(rel_file: str) -> Optional[str]:
+        p = os.path.join(wt_git_dir, rel_file)
+        if not os.path.isfile(p) or os.path.islink(p):
+            return None
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                raw_val = fh.readline().strip()
+        except OSError:
+            return None
+        if not raw_val:
+            return None
+        if raw_val.startswith("refs/heads/"):
+            return raw_val[len("refs/heads/") :]
+        if raw_val == "detached HEAD" or raw_val.startswith("refs/"):
+            return None
+        if re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", raw_val):
+            return None
+        return raw_val
+
+    ops: List[Dict[str, Any]] = []
+    if os.path.lexists(os.path.join(wt_git_dir, "MERGE_HEAD")):
+        ops.append({"op": "merge", "artifact": "MERGE_HEAD", "branch": None})
+
+    rebase_merge = os.path.join(wt_git_dir, "rebase-merge")
+    if os.path.lexists(rebase_merge):
+        ops.append({"op": "rebase", "artifact": "rebase-merge", "branch": read_branch_hint("rebase-merge/head-name")})
+
+    rebase_apply = os.path.join(wt_git_dir, "rebase-apply")
+    if os.path.lexists(rebase_apply):
+        is_am = os.path.lexists(os.path.join(rebase_apply, "applying")) and not os.path.lexists(
+            os.path.join(rebase_apply, "rebasing")
+        )
+        ops.append(
+            {
+                "op": "am" if is_am else "rebase",
+                "artifact": "rebase-apply",
+                "branch": read_branch_hint("rebase-apply/head-name"),
+            }
+        )
+
+    if os.path.lexists(os.path.join(wt_git_dir, "CHERRY_PICK_HEAD")):
+        ops.append({"op": "cherry-pick", "artifact": "CHERRY_PICK_HEAD", "branch": None})
+
+    if os.path.lexists(os.path.join(wt_git_dir, "REVERT_HEAD")):
+        ops.append({"op": "revert", "artifact": "REVERT_HEAD", "branch": None})
+
+    sequencer_dir = os.path.join(wt_git_dir, "sequencer")
+    if os.path.isdir(sequencer_dir) and (
+        os.path.lexists(os.path.join(sequencer_dir, "todo"))
+        or os.path.lexists(os.path.join(sequencer_dir, "head"))
+        or os.path.lexists(os.path.join(sequencer_dir, "abort-safety"))
+    ):
+        ops.append({"op": "sequencer", "artifact": "sequencer", "branch": None})
+
+    bisect_log = os.path.join(wt_git_dir, "BISECT_LOG")
+    bisect_start = os.path.join(wt_git_dir, "BISECT_START")
+    if os.path.lexists(bisect_log) or os.path.lexists(bisect_start):
+        bisect_artifact = "BISECT_LOG" if os.path.lexists(bisect_log) else "BISECT_START"
+        ops.append({"op": "bisect", "artifact": bisect_artifact, "branch": read_branch_hint("BISECT_START")})
+
+    if os.path.lexists(os.path.join(wt_git_dir, "HEAD.lock")):
+        ops.append({"op": "head_lock", "artifact": "HEAD.lock", "branch": None})
+
+    if include_index_lock:
+        if os.path.lexists(os.path.join(wt_git_dir, "index.lock")):
+            ops.append({"op": "index_lock", "artifact": "index.lock", "branch": None})
+        try:
+            with os.scandir(wt_git_dir) as it:
+                next_locks = sorted(
+                    entry.name
+                    for entry in it
+                    if entry.name.startswith("next-index-") and entry.name.endswith(".lock")
+                )
+        except OSError:
+            ops.append({"op": "unreadable_git_dir", "artifact": ".git", "branch": None})
+            next_locks = []
+        for lock_name in next_locks:
+            ops.append({"op": "index_lock", "artifact": lock_name, "branch": None})
+
+    return ops
+
+
+def format_in_progress_git_ops(ops: Sequence[Dict[str, Any]]) -> str:
+    parts: List[str] = []
+    for item in ops:
+        op_name = str(item.get("op") or "unknown")
+        artifact = str(item.get("artifact") or "")
+        branch = item.get("branch")
+        label = f"{op_name} on {branch}" if branch else op_name
+        parts.append(f"{label} ({artifact})" if artifact else label)
+    return ", ".join(parts)
+
+
 def parse_git_overwrite_paths(stderr_text: str) -> List[str]:
     """Extract conflicting file paths reported by Git merge/checkout overwrite errors."""
     paths: List[str] = []
@@ -855,6 +958,19 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
     mounted_dirty_files: List[Dict[str, str]] = get_dirty_files(mounted_wt["path"]) if mounted_wt else []
     mounted_dirty = len(mounted_dirty_files) > 0
     mounted_index_flags: List[Dict[str, Any]] = detect_index_special_flags(mounted_wt["path"]) if mounted_wt else []
+    mounted_in_progress_ops: List[Dict[str, Any]] = (
+        detect_in_progress_git_ops(mounted_wt["path"]) if mounted_wt else []
+    )
+    in_progress_worktree: Optional[str] = mounted_wt["path"] if mounted_in_progress_ops and mounted_wt else None
+    if not mounted_in_progress_ops:
+        for wt in ctx["worktrees"]:
+            if not wt["exists"] or wt["bare"] or wt["prunable"]:
+                continue
+            wt_ops = detect_in_progress_git_ops(wt["path"])
+            if any(op.get("branch") == target for op in wt_ops):
+                mounted_in_progress_ops = wt_ops
+                in_progress_worktree = wt["path"]
+                break
 
     primary = ctx["primary_worktree"]
     repo_name = os.path.basename(primary)
@@ -882,6 +998,9 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
     if alignment == "missing":
         needs_decision = True
         decision_reason = "target_branch_not_found_locally"
+    elif mounted_in_progress_ops:
+        needs_decision = True
+        decision_reason = "target_git_op_in_progress"
     elif alignment == "diverged":
         needs_decision = True
         decision_reason = "target_diverged_from_remote"
@@ -917,6 +1036,8 @@ def inspect_target(ctx: Dict[str, Any], target: str, remote: str) -> Dict[str, A
         "mounted_worktree_dirty": mounted_dirty,
         "mounted_worktree_dirty_files": mounted_dirty_files,
         "mounted_worktree_index_flags": mounted_index_flags,
+        "mounted_worktree_in_progress_ops": mounted_in_progress_ops,
+        "in_progress_worktree": in_progress_worktree,
         "lagging_dirty_worktree_commits": lagging_dirty_worktree_commits,
         "audit_target_ref": audit_ref,
         "cached_remote_used": cached_remote_used,
@@ -978,6 +1099,18 @@ def cmd_prepare(
             f"Target branch '{target}' not found locally (nor '{remote}/{target}'). Run `git fetch` or verify branch name.",
             error_code="target_missing",
             details={"target": info},
+        )
+    if info["mounted_worktree_in_progress_ops"]:
+        busy_wt = info["in_progress_worktree"] or info["mounted_worktree"]
+        raise CodeSyncError(
+            f"Refusing to prepare target '{target}': active Git operation in progress in '{busy_wt}': "
+            + format_in_progress_git_ops(info["mounted_worktree_in_progress_ops"]),
+            error_code="target_git_op_in_progress",
+            details={
+                "target_branch": target,
+                "worktree": busy_wt,
+                "in_progress_ops": info["mounted_worktree_in_progress_ops"],
+            },
         )
     if info["alignment"] == "diverged" and not allow_diverged_local:
         raise CodeSyncError(
@@ -1369,6 +1502,14 @@ def cmd_snapshot(
         )
 
     requested_files = parse_allowlist_paths(wt_real, files_csv.split(","))
+    in_progress_ops = detect_in_progress_git_ops(wt_real, include_index_lock=True)
+    if in_progress_ops:
+        raise CodeSyncError(
+            "Refusing snapshot: active Git operation in progress in temp worktree: "
+            + format_in_progress_git_ops(in_progress_ops),
+            error_code="git_op_in_progress",
+            details={"worktree": wt_real, "in_progress_ops": in_progress_ops},
+        )
     index_special_flags = detect_index_special_flags(wt_real)
     live_dirty = get_dirty_files(wt_real)
     enforce_allowlist(live_dirty, requested_files)
@@ -1392,6 +1533,14 @@ def cmd_snapshot(
     verified_dirty, ignored_paths = get_dirty_and_ignored(wt_real)
     if compute_dirty_state(wt_real, verified_dirty)[0] != dirty_digest:
         raise CodeSyncError("Temp worktree changed while taking snapshot", error_code="content_drifted")
+    post_preview_ops = detect_in_progress_git_ops(wt_real, include_index_lock=True)
+    if post_preview_ops:
+        raise CodeSyncError(
+            "Temp worktree started a Git operation while taking snapshot: "
+            + format_in_progress_git_ops(post_preview_ops),
+            error_code="git_op_in_progress",
+            details={"worktree": wt_real, "in_progress_ops": post_preview_ops},
+        )
     ignored_info = inspect_worktree_ignored_files(wt_real, ignored_paths, get_reference_worktrees(ctx, wt_real))
 
     now = time.time()
@@ -1406,6 +1555,11 @@ def cmd_snapshot(
 
     unique_ignored_paths = [x["path"] for x in ignored_info["unique_ignored"]]
     identical_ignored_paths = [x["path"] for x in ignored_info["identical_ignored"]]
+    can_finish = (
+        len(unique_ignored_paths) == 0
+        and not ignored_info["unverifiable_ignored"]
+        and len(index_special_flags) == 0
+    )
     payload: Dict[str, Any] = {
         "schema_version": SNAPSHOT_SCHEMA_VERSION,
         "created_by": "code-sync",
@@ -1432,12 +1586,14 @@ def cmd_snapshot(
         "identical_ignored_files": identical_ignored_paths,
         "unverifiable_ignored": ignored_info["unverifiable_ignored"],
         "unverifiable_reasons": ignored_info["unverifiable_reasons"],
-        "can_finish": (
-            len(unique_ignored_paths) == 0
-            and not ignored_info["unverifiable_ignored"]
-            and len(index_special_flags) == 0
-        ),
+        "can_finish": can_finish,
     }
+    if not can_finish:
+        payload["agent_guidance"] = (
+            "Blockers prevent safe commit and cleanup: name the exact blocking paths/reasons, "
+            "put keeping the temporary worktree first as (Recommended), omit commit/cleanup, "
+            "and do not run finish or clear/delete blockers without explicit user approval."
+        )
 
     parent_dir = os.path.dirname(snapshot_path)
     if parent_dir:
@@ -1490,6 +1646,8 @@ def load_finish_snapshot(snapshot_path: str) -> Dict[str, Any]:
         raise CodeSyncError("Snapshot missing required marker_present boolean", error_code="invalid_snapshot")
     if snap["marker_present"] and (not isinstance(snap.get("marker_sha256"), str) or not snap["marker_sha256"]):
         raise CodeSyncError("Snapshot missing required marker_sha256", error_code="invalid_snapshot")
+    if not isinstance(snap.get("can_finish"), bool):
+        raise CodeSyncError("Snapshot missing required can_finish boolean", error_code="invalid_snapshot")
     return snap
 
 
@@ -1498,6 +1656,20 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
         raise CodeSyncError("Commit message must not be empty", error_code="empty_message")
 
     snap = load_finish_snapshot(snapshot_path)
+    if not snap["can_finish"]:
+        raise CodeSyncError(
+            "Refusing finish: snapshot was sealed with can_finish=false due to blockers at snapshot time; "
+            "resolve blockers with user approval and take a fresh snapshot before running finish",
+            error_code="snapshot_not_finishable",
+            details={
+                "snapshot_path": os.path.abspath(snapshot_path),
+                "worktree": snap["worktree"],
+                "index_special_flags": snap.get("index_special_flags", []),
+                "unique_ignored_files": snap.get("unique_ignored_files", []),
+                "unverifiable_ignored": snap.get("unverifiable_ignored", False),
+                "unverifiable_reasons": snap.get("unverifiable_reasons", []),
+            },
+        )
     repo_probe = snap["repo"]["active_worktree"]
     if not os.path.isdir(repo_probe) and isinstance(snap["repo"].get("primary_worktree"), str):
         repo_probe = snap["repo"]["primary_worktree"]
@@ -1561,6 +1733,17 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
         )
 
     requested_files = parse_allowlist_paths(wt_real, snap["files"])
+
+    # Refuse BEFORE staging/committing if another Git operation or lock is active in the temp worktree.
+    live_in_progress_ops = detect_in_progress_git_ops(wt_real, include_index_lock=True)
+    if live_in_progress_ops:
+        only_index_lock = all(op.get("op") == "index_lock" for op in live_in_progress_ops)
+        raise CodeSyncError(
+            "Refusing to commit and remove temp worktree while a Git operation is in progress: "
+            + format_in_progress_git_ops(live_in_progress_ops),
+            error_code="index_locked" if only_index_lock else "git_op_in_progress",
+            details={"worktree": wt_real, "in_progress_ops": live_in_progress_ops},
+        )
 
     # Refuse BEFORE staging/committing if skip-worktree or assume-unchanged index flags hide potential edits.
     live_index_flags = detect_index_special_flags(wt_real)
@@ -1647,6 +1830,14 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
             raise CodeSyncError("Temp worktree branch changed while staging", error_code="branch_drifted")
         if run_git(wt_real, ["rev-parse", "--verify", "HEAD"], check=True).stdout.strip() != expected_head:
             raise CodeSyncError("Temp worktree HEAD changed while staging", error_code="head_drifted")
+        locked_in_progress_ops = detect_in_progress_git_ops(wt_real, include_index_lock=False)
+        if locked_in_progress_ops:
+            raise CodeSyncError(
+                "Refusing commit: active Git operation started in temp worktree before commit: "
+                + format_in_progress_git_ops(locked_in_progress_ops),
+                error_code="git_op_in_progress",
+                details={"worktree": wt_real, "in_progress_ops": locked_in_progress_ops},
+            )
         commit_proc = run_git(wt_real, ["commit", "-m", message], env=env)
         if commit_proc.returncode != 0:
             raise CodeSyncError(
@@ -1797,6 +1988,21 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
             },
         )
 
+    post_ops = detect_in_progress_git_ops(wt_real, include_index_lock=True)
+    if post_ops:
+        raise CodeSyncError(
+            f"Committed {commit_sha}, but an active Git operation appeared before cleanup: "
+            f"{format_in_progress_git_ops(post_ops)}; preserving temp worktree",
+            error_code="post_commit_git_op_in_progress",
+            details={
+                "commit_sha": commit_sha,
+                "branch": expected_branch,
+                "committed_files": actual_committed_files,
+                "in_progress_ops": post_ops,
+                "worktree": wt_real,
+            },
+        )
+
     # Remove ONLY this temp worktree cleanly (never --force, never global `worktree prune`).
     rm_proc = run_git(repo, ["worktree", "remove", wt_real])
     if rm_proc.returncode != 0:
@@ -1887,6 +2093,89 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def agent_guidance_for_error(error_code: str, details: Optional[Dict[str, Any]] = None) -> str:
+    """Return concise, context-specific agent recovery guardrails on failure/refusal."""
+    info = details or {}
+    if error_code == "index_locked":
+        return (
+            "Stop immediately and leave the existing .git/index.lock intact; "
+            "report the lock error without retrying or falling back to raw git."
+        )
+    if error_code in {"git_op_in_progress", "target_git_op_in_progress"}:
+        return (
+            "An active Git operation or lock is in progress in the worktree. "
+            "Stop immediately and report the exact operation and worktree path; "
+            "never remove lock files, abort/reset Git state, or fall back to raw git commands."
+        )
+    if error_code == "snapshot_not_finishable":
+        return (
+            "This snapshot was sealed with can_finish=false and is permanently disqualified from finish, "
+            "even if blockers later disappeared. Stop and report the recorded blockers; only after explicit "
+            "user approval resolves them should you take a fresh snapshot and re-confirm before running finish."
+        )
+    if error_code in {
+        "commit_scope_mismatch",
+        "commit_tree_drifted",
+        "post_commit_head_unexpected",
+        "post_commit_index_failed",
+        "post_commit_worktree_dirty",
+        "post_commit_index_special_flags",
+        "post_commit_unique_ignored_files",
+        "post_commit_unverifiable_ignored_files",
+        "post_commit_git_op_in_progress",
+        "worktree_remove_failed",
+    }:
+        return (
+            "A commit already landed on the target branch while the temporary worktree was preserved. "
+            "Stop immediately and report the exact commit_sha, affected paths, and recovery_command "
+            "(when present); never auto-reset, delete files, force-remove the worktree, or re-run snapshot/git commit."
+        )
+    if error_code in {
+        "branch_drifted",
+        "head_drifted",
+        "content_drifted",
+        "marker_drifted",
+        "worktree_drifted",
+        "index_special_flags",
+        "ignored_files_in_allowlist",
+        "unique_ignored_files",
+        "unverifiable_ignored_files",
+        "unexpected_dirty_files",
+        "invalid_marker",
+        "invalid_index",
+    }:
+        return (
+            "Pre-commit safety verification refused mutation and left the temporary worktree intact. "
+            "Stop immediately and report the exact blocking/drifted paths; never auto-re-run snapshot, "
+            "clear index flags, delete ignored files, or fall back to raw git commit."
+        )
+    if error_code == "ff_ignored_conflict":
+        return (
+            "Fast-forward refused to overwrite local ignored files. Stop and report the conflicting "
+            "paths without moving or deleting ignored files."
+        )
+    if error_code == "target_diverged":
+        return (
+            "Local and remote target branches diverged. Pause and ask the user how to proceed "
+            "before passing --allow-diverged-local."
+        )
+    if error_code == "temp_worktree_exists":
+        if info.get("registered") is True:
+            return (
+                "An existing registered sibling sync worktree already mounts the target branch. "
+                "Pause and ask the user whether to reuse it (--reuse-temp-worktree) or clean it first."
+            )
+        return (
+            "A colliding sibling sync directory or worktree already exists and cannot be reused directly "
+            "(it is unregistered or does not mount the target branch). Pause and ask the user to inspect "
+            "or clean it first before retrying."
+        )
+    return (
+        "Stop and report the error and details clearly; do not improvise multi-worktree "
+        "git mutations by hand."
+    )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -1916,7 +2205,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error(f"Unknown command: {args.command}")
             return 2
     except CodeSyncError as exc:
-        payload: Dict[str, Any] = {"error": str(exc), "error_code": exc.error_code}
+        payload: Dict[str, Any] = {
+            "error": str(exc),
+            "error_code": exc.error_code,
+            "agent_guidance": agent_guidance_for_error(exc.error_code, exc.details),
+        }
         if exc.details:
             payload["details"] = exc.details
         print(json.dumps(payload, ensure_ascii=False, indent=2), file=sys.stderr)

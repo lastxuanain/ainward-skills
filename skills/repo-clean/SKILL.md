@@ -57,33 +57,22 @@ items and clear user confirmation.
    python3 "<skill-dir>/scripts/repo_clean.py" scan --repo "<target-repo>" --scope <all|git>
    ```
    The script writes an OS-temp snapshot (`snapshot_path`, never inside the
-   repo) and outputs structured JSON (`#1..#N`) with hard invariants already
-   enforced:
-   - **Protection floor**: active/primary/`locked` worktrees, `HEAD`,
+   repo) and outputs structured JSON (`#1..#N`) with hard safety invariants
+   already enforced:
+   - **Protection floor**: active/primary/`locked` worktrees, worktrees with
+     in-progress Git operations or locks (merge/rebase/cherry-pick/revert/bisect
+     /`index.lock`, plus branches under active rebase or bisect), `HEAD`,
      `<base_branch>`, `main`/`master`/`develop`/`dev`/`release/*`, remote
      `origin/*`, tracked files, `.env*` in kept worktrees, active build caches,
      and persistent AI/editor configs are never listed.
-   - **Deterministic `🟢` vs. `🟡` split**: requires all idle signals
-     `> 10 min`; classifies branches as `🟢` only when truly merged into
-     `<base_branch>` (Git ancestor)—patch-equivalent (`git cherry`) unmerged
-     branches and worktrees mounting them route to `🟡` with `commits_ahead` /
-     `diff_stat` previews for semantic verification; compares worktree
-     non-cache ignored files (skipping only collapsed pure cache directories
-     and regenerable noise files, so ignored files inside tracked source dirs
-     such as `ops/build/` and `.env*` even under collapsed cache directories
-     are always verified) by SHA-256 against kept reference
-     worktrees (byte-identical copies stay `🟢`, unique/modified files,
-     initialized submodules, or non-sparse `skip-worktree` /
-     `assume-unchanged` index flags route to `🟡`); classifies stashes as `🟢`
-     only when empty (including staged index `stash@{n}^2`) or exact blob-OID
-     matched across working tree, index (`^2`), and untracked (`^3`) on
-     `<base_branch>` or `HEAD`; recognizes clean, idle `code-sync` temp
-     worktrees carrying a verified private-gitdir marker as `🟢`
-     (`stale_code_sync_worktree`, removing only the temp checkout directory
-     while keeping protected branches intact); routes unmarked legacy
-     `*-sync-*` checkouts, untouched branches, `*.swp`, and AI scratch docs
-     (`PLAN*`, `docs/plans/`, `.claude/plans/`, etc., deduplicated against
-     registered Git worktrees) to `🟡`.
+   - **Deterministic `🟢` vs. `🟡` split**: requires idle `> 10 min`; puts only
+     truly merged branches, clean idle verified `code-sync` temp worktrees
+     (`stale_code_sync_worktree` — removes temp dir only, keeping protected
+     branches intact), and exact-matched/empty stashes in `🟢`. Routes
+     patch-equivalent (`git cherry`) unmerged branches, worktrees with unique
+     ignored files / submodules / `skip-worktree` flags, legacy unmarked
+     `*-sync-*` checkouts, and AI scratch docs (`PLAN*`, `docs/plans/`, etc.)
+     to `🟡` with pre-bundled previews.
 2. **Clean exit (`summary.total_candidates == 0`)**: confirm clean in 2 lines
    (mention optional `git fetch --prune` only if `repo.remotes` is non-empty;
    no question card).
@@ -126,30 +115,17 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
    ```bash
    python3 "<skill-dir>/scripts/repo_clean.py" clean --snapshot "<snapshot_path>" --ids "<comma-separated-ids>"
    ```
-   The script re-checks the protection floor, live `<base_branch>` ancestry
-   and `🟢` worktree/stash verification bases (`base_sha` / `HEAD`),
-   and TOCTOU fingerprints (skipping any item modified by a parallel session
-   since `scan` or blocked by submodules or `skip-worktree`/`assume-unchanged`
-   index flags), writes durable backups of unique ignored files to
-   `fallback_dir` before mutating or removing a worktree (aborting with original
-   data intact if the backup location is unavailable, cleaning up the backup
-   copies and rolling back backup stashes if `git worktree remove` refuses, and
-   moving durable copies to OS Trash after removal in `auto` mode while keeping
-   them in `fallback_dir` if Trash fails), removes only selected worktrees
-   (using targeted `git worktree remove` without `--force` or global
-   `git worktree prune`), moves deleted scratch/temp files to OS Trash (or
-   `~/.local/share/repo-clean-trash/<repo>/<ts>/` when no OS Trash tool is
-   available), resolves each stash by OID immediately before dropping it, and
-   executes strictly in `Worktrees → Branches → Stashes → Scratch/Temp` order.
-   If Git reports dropping an unexpected OID, the script attempts to restore it
-   to the top of the stash list and stops further drops. Report the actual OID
-   and restoration status from `failed`. Do not retry by stash number.
+   The script deterministically re-verifies the protection floor, live bases,
+   and TOCTOU fingerprints, durably backs up unique ignored files before
+   mutating/removing any worktree, and executes in `Worktrees → Branches →
+   Stashes → Scratch/Temp` order without `--force` or global `git worktree
+   prune`. On any error or halted stash drop (`failed` / `agent_guidance`),
+   report the exact OID and restoration status transparently—never retry by
+   stash number or fall back to raw Git/`rm` commands.
 2. **Receipt**: summarize `summary.cleaned` counts + freed space, report any
    `skipped` (e.g. `drifted`) or `failed` items transparently, list
    `retained_yellow` items, and print the copy-pasteable `recovery` block
    whenever anything was deleted or backed up (`git branch ...`,
-   `git stash apply --index ...` for dropped stashes and worktree backups—note
-   that if `--index` reports an index conflict on a diverged branch or `HEAD`,
-   recover via `git stash branch <recovery-branch> <oid>` instead of omitting
-   `--index` so staged-only edits are never lost—and the Trash or fallback
-   backup paths).
+   `git stash apply --index ...` plus `git stash branch <recovery-branch> <oid>`
+   for diverged-branch index conflicts from `recovery.stash_conflict_note`, and
+   Trash or fallback backup paths).

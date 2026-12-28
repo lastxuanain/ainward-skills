@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: project-evolution-open-ended-audit
+description: Verify project-evolution's open-ended entry point (no user-proposed idea) uncovers real cross-cutting structural contradictions in a codebase with file evidence instead of generic checklists, and pauses without modifying files.
+tags: [project-evolution, open-ended, evidence, authorization]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 8
+  timeout_seconds: 180
+  allowed_tools: [Read, Glob, Grep, Write, Edit, Skill]

@@ -70,11 +70,161 @@ agent_source_dir_for() {
   esac
 }
 
+antigravity_plugins_json_has_suite() {
+  local cfg="$HOME/.gemini/config/plugins.json"
+  [ -f "$cfg" ] || return 1
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$cfg" "$HOME" <<'PY' >/dev/null 2>&1
+import json, os, sys
+
+cfg_path, home = sys.argv[1], sys.argv[2]
+
+def expand(p, base_dir):
+    if p == "~":
+        return home
+    if p.startswith("~/"):
+        return os.path.join(home, p[2:])
+    if os.path.isabs(p):
+        return p
+    return os.path.join(base_dir, p)
+
+def norm_path(p):
+    return os.path.normpath(p).replace("\\", "/").rstrip("/")
+
+def matches_filter(name, full_path, patterns, base_dir):
+    if not isinstance(patterns, list):
+        return False
+    norm = norm_path(full_path)
+    real_norm = norm_path(os.path.realpath(full_path))
+    for pat in patterns:
+        if not isinstance(pat, str) or not pat.strip():
+            continue
+        raw = pat.strip()
+        if raw == "~" or raw.startswith("~/"):
+            exp = expand(raw, base_dir)
+            p = norm_path(exp)
+            if norm == p or real_norm == norm_path(os.path.realpath(exp)):
+                return True
+            continue
+        if raw.startswith("/"):
+            p = norm_path(raw)
+            if not p:
+                continue
+            if os.path.exists(raw):
+                if norm == p or real_norm == norm_path(os.path.realpath(raw)):
+                    return True
+            else:
+                # Leading '/' on non-existent path acts as a segment-boundary suffix per Antigravity json_configs spec.
+                if norm == p or real_norm == p or norm.endswith(p) or real_norm.endswith(p):
+                    return True
+            continue
+        p = norm_path(raw.replace("\\", "/"))
+        if not p or p == ".":
+            continue
+        if "/" in p:
+            seg = "/" + p
+            if norm == p or real_norm == p or norm.endswith(seg) or real_norm.endswith(seg):
+                return True
+        elif name == p:
+            return True
+    return False
+
+def is_suite_dir(dpath, dname):
+    pj = os.path.join(dpath, "plugin.json")
+    if not os.path.isfile(pj):
+        return False
+    try:
+        with open(pj, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            declared = data.get("name")
+            if isinstance(declared, str) and declared.strip():
+                return declared.strip() == "ainward-skills"
+    except Exception:
+        pass
+    return dname == "ainward-skills"
+
+def collect_suite_candidates(path, visiting, depth=0):
+    if depth > 5:
+        return []
+    real = os.path.realpath(path)
+    if real in visiting or not os.path.isfile(real):
+        return []
+    try:
+        with open(real, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+    except Exception:
+        return []
+    if not isinstance(data, dict):
+        return []
+
+    found = []
+    base_dir = os.path.dirname(real)
+    next_visiting = visiting | {real}
+
+    entries = data.get("entries")
+    if isinstance(entries, list):
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
+                continue
+            root = expand(entry["path"], base_dir)
+            if not os.path.isdir(root):
+                continue
+            inc = entry.get("include_only")
+            exc = entry.get("exclude")
+            if isinstance(inc, list):
+                for item in inc:
+                    if not isinstance(item, str):
+                        continue
+                    cleaned = item.strip().replace("\\", "/").rstrip("/")
+                    if not cleaned or cleaned.startswith("/") or ".." in cleaned.split("/"):
+                        continue
+                    cand = os.path.join(root, cleaned)
+                    name = os.path.basename(cleaned)
+                    if os.path.isdir(cand) and not matches_filter(name, cand, exc, base_dir) and is_suite_dir(cand, name):
+                        found.append((name, cand))
+            elif inc is None:
+                try:
+                    for name in os.listdir(root):
+                        cand = os.path.join(root, name)
+                        if os.path.isdir(cand) and not matches_filter(name, cand, exc, base_dir) and is_suite_dir(cand, name):
+                            found.append((name, cand))
+                except OSError:
+                    pass
+
+    inherits = data.get("inherits")
+    if isinstance(inherits, list):
+        for inh in inherits:
+            if not isinstance(inh, dict) or not isinstance(inh.get("path"), str):
+                continue
+            inh_inc = inh.get("include_only")
+            if inh_inc is not None and not isinstance(inh_inc, list):
+                continue
+            inh_exc = inh.get("exclude")
+            inh_path = expand(inh["path"], base_dir)
+            for name, cand in collect_suite_candidates(inh_path, next_visiting, depth + 1):
+                if matches_filter(name, cand, inh_exc, base_dir):
+                    continue
+                if isinstance(inh_inc, list) and not matches_filter(name, cand, inh_inc, base_dir):
+                    continue
+                found.append((name, cand))
+
+    return found
+
+sys.exit(0 if collect_suite_candidates(cfg_path, set()) else 1)
+PY
+    return $?
+  fi
+  grep -q '"ainward-skills"' "$cfg" 2>/dev/null && ! grep -q '"exclude"[^]]*"ainward-skills"' "$cfg" 2>/dev/null
+}
+
 warn_plugin_coexistence() {
   case "$1" in
     antigravity)
       if [ -e "$HOME/.gemini/config/plugins/ainward-skills" ] || [ -L "$HOME/.gemini/config/plugins/ainward-skills" ]; then
         echo "  NOTE    Antigravity plugin also exists at ~/.gemini/config/plugins/ainward-skills (already bundles skills + agents/agent-review.md); run --targets antigravity --unlink to avoid duplicate discovery"
+      elif antigravity_plugins_json_has_suite; then
+        echo "  NOTE    Antigravity plugin is also registered via ~/.gemini/config/plugins.json (already bundles skills + agents/agent-review.md); run --targets antigravity --unlink to avoid duplicate discovery"
       fi ;;
     claude)
       if [ -f "$HOME/.claude/plugins/installed_plugins.json" ] && grep -q '"ainward-skills@' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null; then

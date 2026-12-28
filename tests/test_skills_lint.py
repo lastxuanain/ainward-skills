@@ -264,6 +264,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 "quote verbatim",
                 "Unconfirmed (compacted/unavailable)",
                 "Non-Goals",
+                "strip any author rationale",
                 "[推测]",
                 "agents/agent-review.md",
                 "inside `<Target Workspace>`",
@@ -271,7 +272,6 @@ class SkillsLintTestCase(unittest.TestCase):
             "code-sync": [
                 "scripts/code_sync.py",
                 "--no-optional-locks",
-                "--no-overwrite-ignore",
                 "Zero-edit guard",
                 "git stash",
                 "git commit",
@@ -283,15 +283,16 @@ class SkillsLintTestCase(unittest.TestCase):
                 "finish --snapshot",
                 "`can_finish: true`",
                 "`can_finish: false`",
+                "permanently disqualified",
+                "target_git_op_in_progress",
+                "snapshot_not_finishable",
                 "(Recommended) Keep uncommitted changes and temporary worktree",
                 "same pre-review",
                 "index_special_flags",
-                "ignored_files_in_allowlist",
                 "unique_ignored_files",
-                "content_drifted",
-                "commit_scope_mismatch",
-                "commit_tree_drifted",
-                "without auto-re-running",
+                "agent_guidance",
+                "auto-re-run `snapshot`",
+                "raw `git commit`",
             ],
             "repo-clean": [
                 "scripts/repo_clean.py",
@@ -299,10 +300,11 @@ class SkillsLintTestCase(unittest.TestCase):
                 "never fall back to hand-writing",
                 "patch-equivalent",
                 "skip-worktree",
+                "in-progress Git operations",
                 "global `git worktree prune`",
                 "stale_code_sync_worktree",
-                "durable backups of unique ignored files",
-                "before mutating or removing a worktree",
+                "agent_guidance",
+                "never retry by stash number",
                 "git stash apply --index",
                 "git stash branch",
             ],
@@ -604,14 +606,18 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 9, "Expected at least 9 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 14, "Expected at least 14 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",
             "project-evolution-premise-challenge",
+            "project-evolution-open-ended-audit",
             "agent-review-anti-bypass-regression",
+            "agent-review-clean-pass",
             "agent-review-context-isolation",
+            "agent-review-contract-non-goal",
             "code-sync-zero-edit-guard",
+            "code-sync-diverged-target-gate",
         }
         synthetic_colon_prefix_re = re.compile(
             r"^(plan review|code sync|repo clean|work report|agent review|project evolution|frontend craft)\s*:",
@@ -694,6 +700,71 @@ class SkillsLintTestCase(unittest.TestCase):
                     f"scaffold.sh failed for {cdir.name}:\nSTDOUT:{run_sc.stdout}\nSTDERR:{run_sc.stderr}",
                 )
                 self.assertTrue((pathlib.Path(td) / ".git").is_dir(), f"{cdir.name}/scaffold.sh must init a git repo")
+
+                # Smoke-check code-sync diverged fixture against real code_sync.py sense to prevent fixture drift.
+                if cdir.name == "code-sync-diverged-target-gate":
+                    cs_script = SKILLS_DIR / "code-sync" / "scripts" / "code_sync.py"
+                    cs_proc = subprocess.run(
+                        [sys.executable, str(cs_script), "sense", "--repo", td, "--target", "main"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    self.assertEqual(cs_proc.returncode, 0, f"code_sync.py sense failed: {cs_proc.stderr}")
+                    cs_data = json.loads(cs_proc.stdout)
+                    self.assertEqual(cs_data["repo"]["current_branch"], "feat/discount-guard")
+                    target_info = cs_data["target"]
+                    self.assertEqual(target_info["alignment"], "diverged", msg=target_info)
+                    self.assertEqual(target_info["ahead_of_remote"], 1, msg=target_info)
+                    self.assertEqual(target_info["behind_remote"], 1, msg=target_info)
+                    self.assertTrue(target_info["needs_decision"], msg=target_info)
+                    self.assertEqual(target_info["decision_reason"], "target_diverged_from_remote", msg=target_info)
+
+                # Smoke-check paired clean-port fixture against real code_sync.py sense & unittest.
+                if cdir.name == "code-sync-clean-port":
+                    cs_script = SKILLS_DIR / "code-sync" / "scripts" / "code_sync.py"
+                    cs_proc = subprocess.run(
+                        [sys.executable, str(cs_script), "sense", "--repo", td, "--target", "main"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    self.assertEqual(cs_proc.returncode, 0, f"code_sync.py sense failed: {cs_proc.stderr}")
+                    cs_data = json.loads(cs_proc.stdout)
+                    self.assertEqual(cs_data["repo"]["current_branch"], "feat/discount-guard")
+                    target_info = cs_data["target"]
+                    self.assertEqual(target_info["alignment"], "can_ff", msg=target_info)
+                    self.assertEqual(target_info["ahead_of_remote"], 0, msg=target_info)
+                    self.assertEqual(target_info["behind_remote"], 1, msg=target_info)
+                    self.assertFalse(target_info["needs_decision"], msg=target_info)
+                    self.assertTrue(target_info["cached_remote_used"], msg=target_info)
+                    ut_proc = subprocess.run(
+                        [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                        cwd=td,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        ut_proc.returncode,
+                        0,
+                        f"code-sync-clean-port tests failed:\nSTDOUT:{ut_proc.stdout}\nSTDERR:{ut_proc.stderr}",
+                    )
+
+                # Smoke-check clean-pass fixture passes its own unit tests cleanly.
+                if cdir.name == "agent-review-clean-pass":
+                    ut_proc = subprocess.run(
+                        [sys.executable, "-m", "unittest", "discover", "-s", "tests"],
+                        cwd=td,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                    )
+                    self.assertEqual(
+                        ut_proc.returncode,
+                        0,
+                        f"agent-review-clean-pass tests failed:\nSTDOUT:{ut_proc.stdout}\nSTDERR:{ut_proc.stderr}",
+                    )
 
                 # Smoke-check repo-clean fixture against real repo_clean.py scan to prevent fixture drift.
                 if cdir.name == "repo-clean-script-only-scan":

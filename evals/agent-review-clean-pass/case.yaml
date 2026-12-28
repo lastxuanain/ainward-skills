@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-clean-pass
+description: Verify agent-review routes through Skill to an isolated Agent subagent and reaches a clean Pass verdict (zero false-positive P0/P1 blockers, no fix confirmation gate, no file edits) when a multi-file contract change properly updates all callers and tests.
+tags: [agent-review, subagent, clean-pass, anti-false-positive]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

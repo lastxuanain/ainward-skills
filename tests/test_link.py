@@ -258,6 +258,120 @@ class LinkScriptTestCase(unittest.TestCase):
         self.assertFalse(codex_ag.exists())
         self.assertFalse(cursor_ag.exists())
 
+    def test_antigravity_plugins_json_coexistence_detection(self) -> None:
+        cfg_dir = self.fake_home / ".gemini" / "config"
+        cfg_dir.mkdir(parents=True)
+        projects_dir = self.fake_home / "projects"
+        suite_dir = projects_dir / "ainward-skills"
+        suite_dir.mkdir(parents=True)
+        (suite_dir / "plugin.json").write_text('{"name": "ainward-skills"}\n', encoding="utf-8")
+        plugins_json = cfg_dir / "plugins.json"
+
+        # 1. Explicit include_only registration via ~/projects triggers NOTE.
+        plugins_json.write_text(
+            '{"entries": [{"path": "~/projects", "include_only": ["ainward-skills"]}]}\n',
+            encoding="utf-8",
+        )
+        st_inc = self.run_link("--no-local", "--targets", "antigravity", "--status")
+        self.assertIn("NOTE    Antigravity plugin is also registered via ~/.gemini/config/plugins.json", st_inc.stdout)
+
+        # 2. Broad parent directory scan (no include_only) also detects ainward-skills/plugin.json.
+        plugins_json.write_text('{"entries": [{"path": "~/projects"}]}\n', encoding="utf-8")
+        st_scan = self.run_link("--no-local", "--targets", "antigravity", "--status")
+        self.assertIn("NOTE    Antigravity plugin is also registered via ~/.gemini/config/plugins.json", st_scan.stdout)
+
+        # 3. Explicit exclude (plain, ./, trailing slash, ~/-prefixed, and symlinked realpath) must NOT false-positive.
+        sym_projects = self.fake_home / "projects-link"
+        sym_projects.symlink_to(projects_dir)
+        for exc_pat in (
+            "ainward-skills",
+            "./ainward-skills",
+            "ainward-skills/",
+            "~/projects/ainward-skills",
+            str(sym_projects / "ainward-skills"),
+        ):
+            plugins_json.write_text(
+                f'{{"entries": [{{"path": "~/projects", "exclude": ["{exc_pat}"]}}]}}\n',
+                encoding="utf-8",
+            )
+            st_exc = self.run_link("--no-local", "--targets", "antigravity", "--status")
+            self.assertNotIn("NOTE    Antigravity plugin", st_exc.stdout, msg=f"false positive for exclude={exc_pat!r}")
+
+        # 4. Segment-boundary exclude: excluding projects/ainward-skills must NOT hide other-projects/ainward-skills.
+        other_suite = self.fake_home / "other-projects" / "ainward-skills"
+        other_suite.mkdir(parents=True)
+        (other_suite / "plugin.json").write_text('{"name": "ainward-skills"}\n', encoding="utf-8")
+        plugins_json.write_text(
+            '{"entries": [{"path": "~/other-projects", "exclude": ["projects/ainward-skills"]}]}\n',
+            encoding="utf-8",
+        )
+        st_seg = self.run_link("--no-local", "--targets", "antigravity", "--status")
+        self.assertIn("NOTE    Antigravity plugin is also registered via ~/.gemini/config/plugins.json", st_seg.stdout)
+
+        # 5. Non-existent path, directory without plugin.json, and different plugin name must NOT false-positive.
+        no_manifest = self.fake_home / "no-manifest" / "ainward-skills"
+        no_manifest.mkdir(parents=True)
+        diff_name = self.fake_home / "diff-name" / "ainward-skills"
+        diff_name.mkdir(parents=True)
+        (diff_name / "plugin.json").write_text('{"name": "other-plugin"}\n', encoding="utf-8")
+        plugins_json.write_text(
+            '{"entries": [{"path": "~/does-not-exist"}, {"path": "~/no-manifest"}, {"path": "~/diff-name"}]}\n',
+            encoding="utf-8",
+        )
+        st_neg = self.run_link("--no-local", "--targets", "antigravity", "--status")
+        self.assertNotIn("NOTE    Antigravity plugin", st_neg.stdout)
+
+        # 6. Malformed non-list exclude on an earlier entry must NOT abort scanning later valid entries.
+        plugins_json.write_text(
+            '{"entries": [{"path": "~/diff-name", "exclude": 123}, {"path": "~/projects", "include_only": ["ainward-skills/"]}]}\n',
+            encoding="utf-8",
+        )
+        st_resilient = self.run_link("--no-local", "--targets", "antigravity", "--status")
+        self.assertIn("NOTE    Antigravity plugin is also registered via ~/.gemini/config/plugins.json", st_resilient.stdout)
+
+        # 7. Inherited config preserves real candidate paths, custom clone dir names, and malformed include_only guards.
+        custom_clone = self.fake_home / "other-projects" / "my-skills"
+        custom_clone.mkdir(parents=True)
+        (custom_clone / "plugin.json").write_text('{"name": "ainward-skills"}\n', encoding="utf-8")
+        shared_cfg = self.fake_home / "shared-plugins.json"
+        shared_cfg.write_text(
+            '{"entries": [{"path": "~/other-projects", "include_only": ["ainward-skills", "my-skills"]}]}\n',
+            encoding="utf-8",
+        )
+        # Path-scoped exclude for ~/projects/ainward-skills must NOT exclude ~/other-projects/ainward-skills.
+        plugins_json.write_text(
+            '{"inherits": [{"path": "~/shared-plugins.json", "exclude": ["projects/ainward-skills", "my-skills"]}]}\n',
+            encoding="utf-8",
+        )
+        st_inh = self.run_link("--no-local", "--targets", "antigravity", "--status")
+        self.assertIn("NOTE    Antigravity plugin is also registered via ~/.gemini/config/plugins.json", st_inh.stdout)
+
+        # Unrelated include_only path or invalid non-list include_only must NOT match.
+        for bad_inh in (
+            '{"inherits": [{"path": "~/shared-plugins.json", "include_only": ["~/unrelated/ainward-skills"]}]}',
+            '{"inherits": [{"path": "~/shared-plugins.json", "include_only": 123}]}',
+            '{"inherits": [{"path": "~/shared-plugins.json", "exclude": ["ainward-skills/", "my-skills"]}]}',
+        ):
+            plugins_json.write_text(bad_inh + "\n", encoding="utf-8")
+            st_inh_neg = self.run_link("--no-local", "--targets", "antigravity", "--status")
+            self.assertNotIn("NOTE    Antigravity plugin", st_inh_neg.stdout, msg=f"unexpected match for {bad_inh}")
+
+        # Custom clone dir name works via inherits.include_only.
+        plugins_json.write_text(
+            '{"inherits": [{"path": "~/shared-plugins.json", "include_only": ["my-skills"]}]}\n',
+            encoding="utf-8",
+        )
+        st_custom = self.run_link("--no-local", "--targets", "antigravity", "--status")
+        self.assertIn("NOTE    Antigravity plugin is also registered via ~/.gemini/config/plugins.json", st_custom.stdout)
+
+        # 8. Unlink suppresses the coexistence NOTE cleanly.
+        plugins_json.write_text(
+            '{"entries": [{"path": "~/projects", "include_only": ["ainward-skills"]}]}\n',
+            encoding="utf-8",
+        )
+        un = self.run_link("--no-local", "--targets", "antigravity", "--unlink")
+        self.assertNotIn("NOTE    Antigravity plugin", un.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

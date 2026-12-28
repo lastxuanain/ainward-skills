@@ -138,8 +138,10 @@ implementation steps, summary, rationale, excuses, or "tests pass" claims**:
      were compacted or a field cannot be recovered verbatim, mark it
      `Unconfirmed (compacted/unavailable)` rather than reconstructing it from
      memory.
-   - Otherwise: quote only the user's original prompt verbatim (`None provided`
-     if unavailable).
+   - Otherwise: quote verbatim **only** the user's objective goal, constraints,
+     and review scope (`None provided` if unavailable)—strip any author
+     rationale, safety assurances, or "tests pass" claims even when embedded
+     inside the user's prompt.
    - Always include the requested output language.
 
 ### 3. Relay Intact & Conditional `P0`/`P1` Fix Gate

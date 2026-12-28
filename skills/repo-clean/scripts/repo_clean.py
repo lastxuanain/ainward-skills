@@ -1041,6 +1041,109 @@ def format_index_special_flags(entries: Sequence[Dict[str, Any]]) -> str:
     return ", ".join(parts)
 
 
+def detect_in_progress_git_ops(wt_path: str, *, include_index_lock: bool = True) -> List[Dict[str, Any]]:
+    """Detect active Git operations or locks in a worktree's gitdir (fail-closed if unreadable)."""
+    gd_proc = run_git(wt_path, ["rev-parse", "--git-dir"])
+    if gd_proc.returncode != 0 or not gd_proc.stdout.strip():
+        return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
+    raw_gd = gd_proc.stdout.strip()
+    wt_git_dir = realpath_str(raw_gd if os.path.isabs(raw_gd) else os.path.join(wt_path, raw_gd))
+    if not os.path.isdir(wt_git_dir):
+        return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
+
+    def read_branch_hint(rel_file: str) -> Optional[str]:
+        p = os.path.join(wt_git_dir, rel_file)
+        if not os.path.isfile(p) or os.path.islink(p):
+            return None
+        try:
+            with open(p, "r", encoding="utf-8", errors="replace") as fh:
+                raw_val = fh.readline().strip()
+        except OSError:
+            return None
+        if not raw_val:
+            return None
+        if raw_val.startswith("refs/heads/"):
+            return raw_val[len("refs/heads/") :]
+        if raw_val == "detached HEAD" or raw_val.startswith("refs/"):
+            return None
+        if re.fullmatch(r"[0-9a-fA-F]{40}|[0-9a-fA-F]{64}", raw_val):
+            return None
+        return raw_val
+
+    ops: List[Dict[str, Any]] = []
+    if os.path.lexists(os.path.join(wt_git_dir, "MERGE_HEAD")):
+        ops.append({"op": "merge", "artifact": "MERGE_HEAD", "branch": None})
+
+    rebase_merge = os.path.join(wt_git_dir, "rebase-merge")
+    if os.path.lexists(rebase_merge):
+        ops.append({"op": "rebase", "artifact": "rebase-merge", "branch": read_branch_hint("rebase-merge/head-name")})
+
+    rebase_apply = os.path.join(wt_git_dir, "rebase-apply")
+    if os.path.lexists(rebase_apply):
+        is_am = os.path.lexists(os.path.join(rebase_apply, "applying")) and not os.path.lexists(
+            os.path.join(rebase_apply, "rebasing")
+        )
+        ops.append(
+            {
+                "op": "am" if is_am else "rebase",
+                "artifact": "rebase-apply",
+                "branch": read_branch_hint("rebase-apply/head-name"),
+            }
+        )
+
+    if os.path.lexists(os.path.join(wt_git_dir, "CHERRY_PICK_HEAD")):
+        ops.append({"op": "cherry-pick", "artifact": "CHERRY_PICK_HEAD", "branch": None})
+
+    if os.path.lexists(os.path.join(wt_git_dir, "REVERT_HEAD")):
+        ops.append({"op": "revert", "artifact": "REVERT_HEAD", "branch": None})
+
+    sequencer_dir = os.path.join(wt_git_dir, "sequencer")
+    if os.path.isdir(sequencer_dir) and (
+        os.path.lexists(os.path.join(sequencer_dir, "todo"))
+        or os.path.lexists(os.path.join(sequencer_dir, "head"))
+        or os.path.lexists(os.path.join(sequencer_dir, "abort-safety"))
+    ):
+        ops.append({"op": "sequencer", "artifact": "sequencer", "branch": None})
+
+    bisect_log = os.path.join(wt_git_dir, "BISECT_LOG")
+    bisect_start = os.path.join(wt_git_dir, "BISECT_START")
+    if os.path.lexists(bisect_log) or os.path.lexists(bisect_start):
+        bisect_artifact = "BISECT_LOG" if os.path.lexists(bisect_log) else "BISECT_START"
+        ops.append({"op": "bisect", "artifact": bisect_artifact, "branch": read_branch_hint("BISECT_START")})
+
+    if os.path.lexists(os.path.join(wt_git_dir, "HEAD.lock")):
+        ops.append({"op": "head_lock", "artifact": "HEAD.lock", "branch": None})
+
+    if include_index_lock:
+        if os.path.lexists(os.path.join(wt_git_dir, "index.lock")):
+            ops.append({"op": "index_lock", "artifact": "index.lock", "branch": None})
+        try:
+            with os.scandir(wt_git_dir) as it:
+                next_locks = sorted(
+                    entry.name
+                    for entry in it
+                    if entry.name.startswith("next-index-") and entry.name.endswith(".lock")
+                )
+        except OSError:
+            ops.append({"op": "unreadable_git_dir", "artifact": ".git", "branch": None})
+            next_locks = []
+        for lock_name in next_locks:
+            ops.append({"op": "index_lock", "artifact": lock_name, "branch": None})
+
+    return ops
+
+
+def format_in_progress_git_ops(ops: Sequence[Dict[str, Any]]) -> str:
+    parts: List[str] = []
+    for item in ops:
+        op_name = str(item.get("op") or "unknown")
+        artifact = str(item.get("artifact") or "")
+        branch = item.get("branch")
+        label = f"{op_name} on {branch}" if branch else op_name
+        parts.append(f"{label} ({artifact})" if artifact else label)
+    return ", ".join(parts)
+
+
 def read_code_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[str, Any]]:
     """Fail-closed reader for a code-sync marker inside a linked worktree's private gitdir."""
     gd_proc = run_git(wt_path, ["rev-parse", "--git-dir"])
@@ -1890,18 +1993,31 @@ def build_scan_result(
     protected_worktree_paths: Set[str] = {ctx["active_worktree"], ctx["primary_worktree"]}
     protected_checked_out_branches: Set[str] = set()
     protected_locked_worktrees: List[Dict[str, Any]] = []
+    protected_in_progress_worktrees: List[Dict[str, Any]] = []
     all_registered_worktree_paths: List[str] = []
 
     for wt in ctx["worktrees"]:
         all_registered_worktree_paths.append(wt["path"])
-        is_protected_wt = wt["bare"] or wt["locked"] or wt["path"] in protected_worktree_paths
+        in_progress_ops = (
+            detect_in_progress_git_ops(wt["path"])
+            if (not wt["bare"] and wt["exists"] and not wt["prunable"])
+            else []
+        )
+        is_protected_wt = wt["bare"] or wt["locked"] or bool(in_progress_ops) or wt["path"] in protected_worktree_paths
         if is_protected_wt:
             protected_worktree_paths.add(wt["path"])
             if wt["branch"]:
                 protected_checked_out_branches.add(wt["branch"])
+        for op in in_progress_ops:
+            if op.get("branch"):
+                protected_checked_out_branches.add(op["branch"])
         if wt["locked"]:
             protected_locked_worktrees.append(
                 {"path": wt["path"], "branch": wt["branch"], "reason": wt["locked_reason"]}
+            )
+        if in_progress_ops:
+            protected_in_progress_worktrees.append(
+                {"path": wt["path"], "branch": wt["branch"], "operations": in_progress_ops}
             )
 
     if ctx["current_branch"]:
@@ -2088,6 +2204,7 @@ def build_scan_result(
             "yellow_count": yellow_count,
             "reclaimable_bytes": reclaimable_bytes,
             "protected_locked_worktrees": protected_locked_worktrees,
+            "protected_in_progress_worktrees": protected_in_progress_worktrees,
         },
         "items": items,
     }
@@ -2360,6 +2477,13 @@ def verify_worktree_live(
 
     if not live_wt["exists"]:
         return False, "drifted: worktree directory disappeared since scan", None
+    live_in_progress_ops = detect_in_progress_git_ops(wt_path)
+    if live_in_progress_ops:
+        return (
+            False,
+            f"protected: active git operation in progress ({format_in_progress_git_ops(live_in_progress_ops)})",
+            None,
+        )
     if live_wt["head"] != fp["head_sha"]:
         return False, "drifted: worktree HEAD changed since scan", None
     if live_wt["branch"] != fp["branch"]:
@@ -2595,7 +2719,7 @@ def execute_clean(
     cleaned: List[Dict[str, Any]] = []
     skipped: List[Dict[str, Any]] = []
     failed: List[Dict[str, Any]] = []
-    recovery: Dict[str, List[Any]] = {
+    recovery: Dict[str, Any] = {
         "branches": [],
         "stashes": [],
         "worktree_backup_stashes": [],
@@ -2724,16 +2848,30 @@ def execute_clean(
                 if len(matches) != 1:
                     stop_drops = True
                     cleanup_durable_backups(backup_created_files, backup_created_dirs)
-                    raise RepoCleanError(f"Cannot identify backup stash {backup_tag}. Worktree retained, inspect git stash list.")
+                    failed.append(
+                        {
+                            "id": it["id"],
+                            "category": "worktree",
+                            "name": it["name"],
+                            "path": wt_path,
+                            "error": f"Cannot identify backup stash {backup_tag}. Worktree retained, inspect git stash list.",
+                            "agent_guidance": (
+                                "Stash drops halted because the worktree backup stash could not be uniquely identified; "
+                                "report this failure transparently, inspect git stash list, and never retry by stash number."
+                            ),
+                        }
+                    )
+                    continue
                 backup_oid = matches[0]
                 protected_stash_oids.add(backup_oid)
 
             # 1c. Remove worktree cleanly without --force or global `worktree prune`.
-            # On failure, discard newly written backups and roll back backup stash.
-            rm_proc = run_git(repo, ["worktree", "remove", wt_path])
-            if rm_proc.returncode != 0:
+            # Re-check active Git operations right before removal so a late commit/merge cannot be wiped.
+            pre_rm_ops = detect_in_progress_git_ops(wt_path)
+            if pre_rm_ops:
                 cleanup_durable_backups(backup_created_files, backup_created_dirs)
                 rollback_note = ""
+                stash_drop_halted = False
                 if backup_oid:
                     apply_proc = run_git(wt_path, ["stash", "apply", "--index", backup_oid])
                     if apply_proc.returncode == 0:
@@ -2741,6 +2879,7 @@ def execute_clean(
                             dropped, reason = (None, "previous stash drop failed") if stop_drops else drop_stash_by_oid(repo, backup_oid)
                         except RepoCleanError as exc:
                             stop_drops = True
+                            stash_drop_halted = True
                             dropped, reason = None, str(exc)
                         if dropped:
                             protected_stash_oids.discard(backup_oid)
@@ -2757,15 +2896,81 @@ def execute_clean(
                             }
                         )
                         rollback_note = f" (edits preserved in backup stash {backup_oid})"
-                failed.append(
-                    {
-                        "id": it["id"],
-                        "category": "worktree",
-                        "name": it["name"],
-                        "path": wt_path,
-                        "error": f"git worktree remove refused (not forcing): {rm_proc.stderr.strip()}{rollback_note}",
-                    }
+                reason_msg = (
+                    f"protected: active git operation started before worktree removal "
+                    f"({format_in_progress_git_ops(pre_rm_ops)}){rollback_note}"
                 )
+                if stash_drop_halted:
+                    failed.append(
+                        {
+                            "id": it["id"],
+                            "category": "worktree",
+                            "name": it["name"],
+                            "path": wt_path,
+                            "oid": backup_oid,
+                            "error": reason_msg,
+                            "agent_guidance": (
+                                "Stash drops halted due to concurrent stash mutation during worktree backup rollback; "
+                                "report the exact OID and restoration status from failed and never retry by stash number."
+                            ),
+                        }
+                    )
+                else:
+                    skipped.append(
+                        {
+                            "id": it["id"],
+                            "category": "worktree",
+                            "name": it["name"],
+                            "path": wt_path,
+                            "reason": reason_msg,
+                        }
+                    )
+                continue
+
+            # On failure, discard newly written backups and roll back backup stash.
+            rm_proc = run_git(repo, ["worktree", "remove", wt_path])
+            if rm_proc.returncode != 0:
+                cleanup_durable_backups(backup_created_files, backup_created_dirs)
+                rollback_note = ""
+                stash_drop_halted = False
+                if backup_oid:
+                    apply_proc = run_git(wt_path, ["stash", "apply", "--index", backup_oid])
+                    if apply_proc.returncode == 0:
+                        try:
+                            dropped, reason = (None, "previous stash drop failed") if stop_drops else drop_stash_by_oid(repo, backup_oid)
+                        except RepoCleanError as exc:
+                            stop_drops = True
+                            stash_drop_halted = True
+                            dropped, reason = None, str(exc)
+                        if dropped:
+                            protected_stash_oids.discard(backup_oid)
+                            rollback_note = " (restored working tree edits cleanly)"
+                        else:
+                            rollback_note = f" (restored edits, skipped dropping backup {backup_oid}: {reason})"
+                    else:
+                        recovery["worktree_backup_stashes"].append(
+                            {
+                                "worktree": wt_path,
+                                "branch": fp["branch"],
+                                "oid": backup_oid,
+                                "command": f"git stash apply --index {backup_oid}",
+                            }
+                        )
+                        rollback_note = f" (edits preserved in backup stash {backup_oid})"
+                fail_entry: Dict[str, Any] = {
+                    "id": it["id"],
+                    "category": "worktree",
+                    "name": it["name"],
+                    "path": wt_path,
+                    "error": f"git worktree remove refused (not forcing): {rm_proc.stderr.strip()}{rollback_note}",
+                }
+                if stash_drop_halted:
+                    fail_entry["oid"] = backup_oid
+                    fail_entry["agent_guidance"] = (
+                        "Stash drops halted due to concurrent stash mutation during worktree backup rollback; "
+                        "report the exact OID and restoration status from failed and never retry by stash number."
+                    )
+                failed.append(fail_entry)
                 continue
 
             # Worktree is now physically removed; record immediately so downstream phases and retained_yellow stay truthful.
@@ -2814,10 +3019,24 @@ def execute_clean(
     for wt in live_worktrees_after_p1:
         if wt["path"] in removed_worktree_paths and dry_run:
             continue
+        wt_in_progress_ops = (
+            detect_in_progress_git_ops(wt["path"])
+            if (not wt["bare"] and wt["exists"] and not wt["prunable"])
+            else []
+        )
         if wt["branch"]:
             active_checked_out_branches.add(wt["branch"])
-            if wt["path"] in (ctx["active_worktree"], ctx["primary_worktree"]) or wt["locked"] or wt["bare"]:
+            if (
+                wt["path"] in (ctx["active_worktree"], ctx["primary_worktree"])
+                or wt["locked"]
+                or wt["bare"]
+                or wt_in_progress_ops
+            ):
                 protected_checked_out.add(wt["branch"])
+        for op in wt_in_progress_ops:
+            if op.get("branch"):
+                protected_checked_out.add(op["branch"])
+                active_checked_out_branches.add(op["branch"])
     if ctx["current_branch"]:
         protected_checked_out.add(ctx["current_branch"])
 
@@ -2898,7 +3117,19 @@ def execute_clean(
             try:
                 sel, reason = drop_stash_by_oid(repo, oid, dry_run=dry_run)
             except RepoCleanError as exc:
-                failed.append({"id": it["id"], "category": "stash", "name": it["name"], "oid": oid, "error": str(exc)})
+                failed.append(
+                    {
+                        "id": it["id"],
+                        "category": "stash",
+                        "name": it["name"],
+                        "oid": oid,
+                        "error": str(exc),
+                        "agent_guidance": (
+                            "Stash drops halted due to concurrent stash mutation; report the exact OID "
+                            "and restoration status from failed and never retry by stash number."
+                        ),
+                    }
+                )
                 stop_drops = True
                 continue
             if not sel:
@@ -2961,6 +3192,13 @@ def execute_clean(
         and it["id"] not in already_gone_ids
         and not (it["category"] == "worktree" and it["fingerprint"]["path"] in removed_worktree_paths)
     ]
+
+    if recovery["stashes"] or recovery["worktree_backup_stashes"]:
+        recovery["stash_conflict_note"] = (
+            "If `git stash apply --index <oid>` reports an index conflict on a diverged branch or HEAD, "
+            "recover via `git stash branch <recovery-branch> <oid>` instead of omitting `--index` "
+            "so staged-only edits are never lost."
+        )
 
     return {
         "schema_version": SCHEMA_VERSION,
@@ -3041,7 +3279,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             parser.error(f"Unknown command: {args.command}")
             return 2
     except RepoCleanError as exc:
-        print(json.dumps({"error": str(exc)}, ensure_ascii=False), file=sys.stderr)
+        print(
+            json.dumps(
+                {
+                    "error": str(exc),
+                    "agent_guidance": (
+                        "Stop and report this error transparently without falling back to "
+                        "hand-written git branch -D, git worktree remove, git stash drop, or rm."
+                    ),
+                },
+                ensure_ascii=False,
+            ),
+            file=sys.stderr,
+        )
         return 1
 
     print(json.dumps(res, ensure_ascii=False, indent=2))

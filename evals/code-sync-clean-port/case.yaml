@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: code-sync-clean-port
+description: Paired clean counterpart to code-sync-diverged-target-gate — verifies code-sync autonomously ports HEAD on feat/discount-guard onto a conflict-free can_ff main target via sense, prepare, targeted test verification, and snapshot (can_finish: true), stopping at the closing commit gate without committing unprompted.
+tags: [code-sync, script-backed, clean-port, action-first]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 14
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]

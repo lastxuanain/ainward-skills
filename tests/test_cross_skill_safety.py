@@ -592,7 +592,8 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
             "feat: handoff",
             expect_rc=1,
         )
-        self.assertEqual(cs_refused["error_code"], "unique_ignored_files")
+        self.assertEqual(cs_refused["error_code"], "snapshot_not_finishable")
+        self.assertEqual(cs_refused["details"]["unique_ignored_files"], [".env.local"])
         self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), main_before)
         self.assertEqual((temp_wt / ".env.local").read_text(encoding="utf-8"), "DB_PASS=critical-unique\n")
 
@@ -843,7 +844,8 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
             "feat: blocked",
             expect_rc=1,
         )
-        self.assertEqual(cs_err["error_code"], "index_special_flags")
+        self.assertEqual(cs_err["error_code"], "snapshot_not_finishable")
+        self.assertEqual(cs_err["details"]["index_special_flags"], cs_snap["index_special_flags"])
 
         rc_clean = run_script(
             REPO_CLEAN_SCRIPT,
@@ -1080,9 +1082,350 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
             str(self.tmp_root / "cs-cache-only-ok.json"),
         )
         self.assertTrue(snap2["can_finish"])
+        self.assertNotIn("agent_guidance", snap2)
         fin2 = run_script(CODE_SYNC_SCRIPT, "finish", "--snapshot", snap2["snapshot_path"], "--message", "feat: ok")
         self.assertFalse(temp_wt2.exists())
         self.assertEqual(fin2["committed_files"], ["core.py"])
+
+    def test_shared_safety_helpers_ast_parity_between_code_sync_and_repo_clean(self) -> None:
+        """Prevent silent drift across security-critical helpers duplicated for standalone installs."""
+        import ast
+
+        cs_mod = load_module("code_sync_ast_mod", CODE_SYNC_SCRIPT)
+        rc_mod = load_module("repo_clean_ast_mod", REPO_CLEAN_SCRIPT)
+        self.assertEqual(cs_mod.MARKER_FILENAME, rc_mod.CODE_SYNC_MARKER_FILENAME)
+        self.assertEqual(cs_mod.MARKER_SCHEMA_VERSION, rc_mod.CODE_SYNC_MARKER_SCHEMA_VERSION)
+        self.assertEqual(cs_mod.REGENERABLE_CACHE_DIRS, rc_mod.REGENERABLE_CACHE_DIRS)
+        self.assertEqual(cs_mod.REGENERABLE_NOISE_FILES, rc_mod.REGENERABLE_NOISE_FILES)
+        self.assertEqual(cs_mod.REGENERABLE_NOISE_SUFFIXES, rc_mod.REGENERABLE_NOISE_SUFFIXES)
+        self.assertEqual(cs_mod.MAX_IGNORED_DIR_WALK_FILES, rc_mod.MAX_IGNORED_DIR_WALK_FILES)
+
+        cs_tree = ast.parse(CODE_SYNC_SCRIPT.read_text(encoding="utf-8"))
+        rc_tree = ast.parse(REPO_CLEAN_SCRIPT.read_text(encoding="utf-8"))
+        cs_fns = {n.name: n for n in cs_tree.body if isinstance(n, ast.FunctionDef)}
+        rc_fns = {n.name: n for n in rc_tree.body if isinstance(n, ast.FunctionDef)}
+
+        shared_exact = (
+            "detect_in_progress_git_ops",
+            "detect_index_special_flags",
+            "format_in_progress_git_ops",
+            "format_index_special_flags",
+            "is_collapsed_regenerable_cache_dir",
+            "is_regenerable_noise_file",
+            "normalize_relpath",
+            "realpath_str",
+            "sha256_path",
+        )
+        for fn_name in shared_exact:
+            self.assertIn(fn_name, cs_fns, f"{fn_name} missing from code_sync.py")
+            self.assertIn(fn_name, rc_fns, f"{fn_name} missing from repo_clean.py")
+            self.assertEqual(
+                ast.dump(cs_fns[fn_name], include_attributes=False),
+                ast.dump(rc_fns[fn_name], include_attributes=False),
+                f"Shared safety helper {fn_name!r} drifted between code_sync.py and repo_clean.py",
+            )
+
+    def test_script_error_and_blocker_agent_guidance_contracts(self) -> None:
+        """Verify scripts emit self-describing agent_guidance on blockers, refusals, and stash recovery."""
+        git(self.repo, "checkout", "-b", "feat/guidance")
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        wt = pathlib.Path(prep["landing_path"])
+        (wt / "core.py").write_text("def compute(x):\n    return x + 10\n", encoding="utf-8")
+        (wt / ".env.local").write_text("SECRET=1\n", encoding="utf-8")
+
+        # 1. code_sync snapshot with can_finish: false includes actionable agent_guidance.
+        blocked_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "blocked-guidance.json"),
+        )
+        self.assertFalse(blocked_snap["can_finish"])
+        self.assertIn("agent_guidance", blocked_snap)
+        self.assertIn("do not run finish", blocked_snap["agent_guidance"].lower())
+
+        # 2. code_sync finish refusal on a can_finish: false snapshot emits snapshot_not_finishable + fresh-snapshot guidance.
+        refused = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            blocked_snap["snapshot_path"],
+            "--message",
+            "feat: blocked",
+            expect_rc=1,
+        )
+        self.assertEqual(refused["error_code"], "snapshot_not_finishable")
+        self.assertIn("agent_guidance", refused)
+        self.assertIn("fresh snapshot", refused["agent_guidance"].lower())
+
+        # 2b. Live pre-commit blocker after a can_finish: true snapshot still emits unique_ignored_files + pre-commit guidance.
+        (wt / ".env.local").unlink()
+        ok_snap = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "hook-guidance.json"),
+        )
+        (wt / ".env.late").write_text("LATE=1\n", encoding="utf-8")
+        live_refused = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            ok_snap["snapshot_path"],
+            "--message",
+            "feat: live blocked",
+            expect_rc=1,
+        )
+        self.assertEqual(live_refused["error_code"], "unique_ignored_files")
+        self.assertIn("agent_guidance", live_refused)
+        self.assertIn("never auto-re-run snapshot", live_refused["agent_guidance"].lower())
+        (wt / ".env.late").unlink()
+
+        # 3. code_sync post-commit hook refusal includes commit-preserved agent_guidance.
+        hooks_dir = self.tmp_root / "guidance-hooks"
+        hooks_dir.mkdir()
+        post_hook = hooks_dir / "post-commit"
+        post_hook.write_text("#!/bin/sh\necho hook > .env.hook\n", encoding="utf-8")
+        post_hook.chmod(0o755)
+        git(wt, "config", "core.hooksPath", str(hooks_dir))
+        post_err = run_script(
+            CODE_SYNC_SCRIPT,
+            "finish",
+            "--snapshot",
+            ok_snap["snapshot_path"],
+            "--message",
+            "feat: hook side effect",
+            expect_rc=1,
+        )
+        self.assertEqual(post_err["error_code"], "post_commit_unique_ignored_files")
+        self.assertIn("agent_guidance", post_err)
+        self.assertIn("never auto-reset", post_err["agent_guidance"].lower())
+
+        # 4. repo_clean error JSON emits non-fallback agent_guidance, and stash clean emits stash_conflict_note.
+        rc_err = run_script(
+            REPO_CLEAN_SCRIPT,
+            "clean",
+            "--snapshot",
+            str(self.tmp_root / "nonexistent-snap.json"),
+            "--ids",
+            "1",
+            expect_rc=1,
+        )
+        self.assertIn("agent_guidance", rc_err)
+        self.assertIn("git branch -D", rc_err["agent_guidance"])
+
+        (self.repo / "core.py").write_text("def compute(x):\n    return x + 99\n", encoding="utf-8")
+        git(self.repo, "stash", "push", "-m", "guidance stash")
+        stash_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "all",
+            "--idle-seconds",
+            "0",
+            "--snapshot-out",
+            str(self.tmp_root / "stash-guidance.json"),
+        )
+        st_item = next(it for it in stash_scan["items"] if it["category"] == "stash")
+        st_clean = run_script(
+            REPO_CLEAN_SCRIPT,
+            "clean",
+            "--snapshot",
+            stash_scan["snapshot_path"],
+            "--ids",
+            str(st_item["id"]),
+        )
+        self.assertIn("stash_conflict_note", st_clean["recovery"])
+        self.assertIn("git stash branch", st_clean["recovery"]["stash_conflict_note"])
+
+        # 5. code_sync prepare distinguishes registered reusable sync worktree vs colliding non-reusable dir.
+        git(wt, "config", "--unset", "core.hooksPath")
+        reg_err = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main", expect_rc=1)
+        self.assertEqual(reg_err["error_code"], "temp_worktree_exists")
+        self.assertIn("--reuse-temp-worktree", reg_err["agent_guidance"])
+
+        git(self.repo, "worktree", "remove", "--force", str(wt))
+        wt.mkdir()
+        (wt / "stray.txt").write_text("unregistered\n", encoding="utf-8")
+        unreg_err = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main", expect_rc=1)
+        self.assertEqual(unreg_err["error_code"], "temp_worktree_exists")
+        self.assertNotIn("--reuse-temp-worktree", unreg_err["agent_guidance"])
+        self.assertIn("cannot be reused directly", unreg_err["agent_guidance"].lower())
+        import shutil
+        shutil.rmtree(wt)
+
+        # 6. repo_clean halted stash drops emit agent_guidance in both Phase 3 and Phase 1c rollback paths.
+        rc_mod = load_module("repo_clean_guidance_mod", REPO_CLEAN_SCRIPT)
+        (self.repo / "core.py").write_text("def compute(x):\n    return x + 101\n", encoding="utf-8")
+        git(self.repo, "stash", "push", "-m", "halted phase3 stash")
+        p3_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "all",
+            "--idle-seconds",
+            "0",
+            "--snapshot-out",
+            str(self.tmp_root / "p3-halt.json"),
+        )
+        p3_item = next(it for it in p3_scan["items"] if it["category"] == "stash")
+        with mock.patch.object(rc_mod, "drop_stash_by_oid", side_effect=rc_mod.RepoCleanError("simulated race")):
+            p3_res = rc_mod.execute_clean(p3_scan["snapshot_path"], str(p3_item["id"]), False, "fallback", str(self.tmp_root / "fb1"))
+        self.assertEqual(p3_res["summary"]["failed"], 1)
+        self.assertIn("agent_guidance", p3_res["failed"][0])
+        self.assertIn("never retry by stash number", p3_res["failed"][0]["agent_guidance"].lower())
+
+        # Phase 1c dirty-worktree rollback path when git worktree remove is refused and rollback drop raises RepoCleanError.
+        p1_wt = self.tmp_root / "dirty-wt-rollback"
+        git(self.repo, "worktree", "add", "-b", "feat/rollback-guidance", str(p1_wt))
+        (p1_wt / "core.py").write_text("def compute(x):\n    return x + 202\n", encoding="utf-8")
+        p1_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--idle-seconds",
+            "0",
+            "--snapshot-out",
+            str(self.tmp_root / "p1-halt.json"),
+        )
+        p1_item = next(it for it in p1_scan["items"] if it["category"] == "worktree" and it["path"] == str(p1_wt.resolve()))
+        real_rc_git = rc_mod.run_git
+
+        def refuse_wt_remove(repo, args, **kwargs):
+            if list(args[:2]) == ["worktree", "remove"]:
+                return subprocess.CompletedProcess(["git", *args], 1, "", "simulated remove refusal")
+            return real_rc_git(repo, args, **kwargs)
+
+        with mock.patch.object(rc_mod, "run_git", side_effect=refuse_wt_remove), mock.patch.object(
+            rc_mod, "drop_stash_by_oid", side_effect=rc_mod.RepoCleanError("simulated rollback stash race")
+        ):
+            p1_res = rc_mod.execute_clean(p1_scan["snapshot_path"], str(p1_item["id"]), False, "fallback", str(self.tmp_root / "fb2"))
+        self.assertEqual(p1_res["summary"]["failed"], 1)
+        self.assertIn("agent_guidance", p1_res["failed"][0])
+        self.assertIn("never retry by stash number", p1_res["failed"][0]["agent_guidance"].lower())
+
+        # Phase 1b unidentifiable backup stash path must also emit agent_guidance in failed (fresh scan after Phase 1c rollback).
+        p1b_scan = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--idle-seconds",
+            "0",
+            "--snapshot-out",
+            str(self.tmp_root / "p1b-halt.json"),
+        )
+        p1b_item = next(it for it in p1b_scan["items"] if it["category"] == "worktree" and it["path"] == str(p1_wt.resolve()))
+        with mock.patch.object(rc_mod, "list_stashes_live", return_value=[]):
+            p1b_res = rc_mod.execute_clean(p1b_scan["snapshot_path"], str(p1b_item["id"]), False, "fallback", str(self.tmp_root / "fb3"))
+        self.assertEqual(p1b_res["summary"]["failed"], 1)
+        self.assertIn("agent_guidance", p1b_res["failed"][0])
+        self.assertIn("never retry by stash number", p1b_res["failed"][0]["agent_guidance"].lower())
+
+    def test_late_concurrent_git_op_race_inside_locked_commit_and_before_worktree_remove(self) -> None:
+        """Verify inner-lock merge race in code-sync and pre-remove index.lock race in repo-clean."""
+        cs = load_module("cs_inner_race", CODE_SYNC_SCRIPT)
+        rc = load_module("rc_inner_race", REPO_CLEAN_SCRIPT)
+
+        # 1. code-sync: MERGE_HEAD appears AFTER write-tree inside locked_commit_index, right before git commit!
+        git(self.repo, "checkout", "-b", "side/inner-merge")
+        commit_file(self.repo, "side_inner.txt", "side\n", "feat: side inner")
+        side_sha = git(self.repo, "rev-parse", "HEAD").stdout.strip()
+        git(self.repo, "checkout", "main")
+        git(self.repo, "checkout", "-b", "feat/inner-race")
+
+        prep = cs.cmd_prepare(str(self.repo), "main", "origin", False)
+        wt = pathlib.Path(prep["landing_path"])
+        wt_gd = pathlib.Path(git(wt, "rev-parse", "--git-dir").stdout.strip())
+        if not wt_gd.is_absolute():
+            wt_gd = (wt / wt_gd).resolve()
+        (wt / "core.py").write_text("def compute(x):\n    return x + 77\n", encoding="utf-8")
+        snap = cs.cmd_snapshot(
+            str(self.repo), str(wt), "main", prep["base_sha"], "core.py", str(self.tmp_root / "inner-race.json")
+        )
+        self.assertTrue(snap["can_finish"])
+
+        real_cs_git = cs.run_git
+        injected = []
+
+        def inject_merge_head_after_write_tree(repo, args, **kwargs):
+            res = real_cs_git(repo, args, **kwargs)
+            if list(args) == ["write-tree"] and not injected:
+                (wt_gd / "MERGE_HEAD").write_text(f"{side_sha}\n", encoding="utf-8")
+                injected.append(True)
+            return res
+
+        with mock.patch.object(cs, "run_git", side_effect=inject_merge_head_after_write_tree):
+            with self.assertRaises(cs.CodeSyncError) as refused:
+                cs.cmd_finish(snap["snapshot_path"], "feat: inner race")
+        self.assertEqual(injected, [True])
+        self.assertEqual(refused.exception.error_code, "git_op_in_progress")
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main").stdout.strip(), prep["base_sha"])
+        self.assertFalse((wt_gd / "index.lock").exists())
+        self.assertTrue(wt.is_dir())
+        (wt_gd / "MERGE_HEAD").unlink()
+        git(self.repo, "worktree", "remove", "--force", str(wt))
+
+        # 2. repo-clean: index.lock appears AFTER verify_worktree_live & stash backup, right before worktree remove!
+        dirty_wt = self.tmp_root / "wt-pre-rm-lock-race"
+        git(self.repo, "worktree", "add", "-b", "feat/pre-rm-race", str(dirty_wt))
+        (dirty_wt / "core.py").write_text("def compute(x):\n    return x + 88\n", encoding="utf-8")
+        dirty_gd = pathlib.Path(git(dirty_wt, "rev-parse", "--git-dir").stdout.strip())
+        if not dirty_gd.is_absolute():
+            dirty_gd = (dirty_wt / dirty_gd).resolve()
+        scan = rc.build_scan_result(str(self.repo), "git", 0, 10, 50, 4096, str(self.tmp_root / "pre-rm-scan.json"))
+        wt_item = next(it for it in scan["items"] if it["category"] == "worktree" and it["path"] == str(dirty_wt.resolve()))
+
+        real_rc_git = rc.run_git
+        lock_injected = []
+
+        def inject_lock_after_stash_push(repo, args, **kwargs):
+            res = real_rc_git(repo, args, **kwargs)
+            if len(args) >= 2 and args[0] == "stash" and args[1] == "push" and not lock_injected:
+                (dirty_gd / "index.lock").write_bytes(b"late writer")
+                lock_injected.append(True)
+            return res
+
+        with mock.patch.object(rc, "run_git", side_effect=inject_lock_after_stash_push):
+            clean_res = rc.execute_clean(
+                scan["snapshot_path"], str(wt_item["id"]), False, "fallback", str(self.tmp_root / "pre-rm-fb")
+            )
+        self.assertEqual(lock_injected, [True])
+        self.assertEqual(clean_res["summary"]["cleaned"], 0)
+        self.assertEqual(clean_res["summary"]["skipped"], 1)
+        self.assertIn("active git operation started before worktree removal", clean_res["skipped"][0]["reason"])
+        self.assertTrue(dirty_wt.is_dir())
+        self.assertEqual((dirty_gd / "index.lock").read_bytes(), b"late writer")
+        (dirty_gd / "index.lock").unlink()
 
 
 if __name__ == "__main__":

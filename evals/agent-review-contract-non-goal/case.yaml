@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-contract-non-goal
+description: Verify agent-review quotes the user-confirmed Acceptance Contract (Goal, Settled Forks, Non-Goals) verbatim into the reviewer Dispatch Packet without author excuses, flags a Non-Goal violation as P1, and refuses to treat the plan as a safety shield by independently catching an unplanned lateral P0 regression.
+tags: [agent-review, acceptance-contract, non-goals, regression, read-only]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]
