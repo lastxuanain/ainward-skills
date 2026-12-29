@@ -1,0 +1,1 @@
+Build a new workspace settings page at `src/pages/WorkspaceSettingsPage.tsx` with a visibility mode switcher (Public / Team / Private), an Archive Workspace action that users can undo, and a permanent Delete Workspace action in a danger zone.

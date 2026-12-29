@@ -1,50 +1,52 @@
-# frontend-craft (Frontend UI Consistency, Visual Craft & UX Guardrails)
+# frontend-craft (Design-Engineer UI Visual & Interaction Craft)
 
 English | [简体中文](README.zh-CN.md)
 
-> A self-contained, single-file product-UI craft and engineering guardrail skill (`v2.2.0`) for AI coding agents. Scales upfront repository reconnaissance to task size, adapts layout density across **B2B admin ledgers, `100dvh` SaaS workbenches, and brand/consumer surfaces**, eliminates unmistakable **"AI-slop" aesthetics**, and enforces **5-state async completeness**, **CJK IME-safe forms**, and clean **React / Vue / Svelte state boundaries**—deferring raw web-platform API lookups to official skills like `modern-web-guidance` when installed.
+> A Design-Engineer UI visual & interaction craft skill (`v3.0.0`) with lazy-loaded [`references/design-craft-playbook.md`](references/design-craft-playbook.md). Strips out pure frontend architecture and Google Web-API lectures so model attention stays locked on **visual hierarchy & focal emphasis, risk-graded secondary dialogs, crisp commercial microcopy, youthful spring trigger micro-interactions, calibrated anti-AI-slop, live desktop/mobile browser QA, and resilient user-facing states** (5 async states + CJK IME safety + surgical localized-tweak restraint).
 
 ## Trigger & Scope Boundary
 
-- **Automatic**: Applies when creating, redesigning, or refactoring multi-element web UI pages, layouts, tables, forms, modals, or design tokens.
-- **Explicit**: `/frontend-craft`, `"frontend craft"`, `"ui spec"`, `"前端规范"`, `"UI 规范"`, `"去 AI 味"`.
-- **Strict Non-Goals**: Does **not** trigger on read-only code reviews (`/agent-review`), branch porting (`/code-sync`), pure non-UI TypeScript/state utilities, or backend/CLI/infra code. Localized CSS/copy tweaks get a light mode: match surrounding tokens in-file, no repo scan, no rewrites of untouched code.
-- **Repo conventions win**: Explicit user instructions > repository rules and established conventions > this skill; its bans are defaults for new or rebuilt code, not a license to "fix" deliberate repo choices.
+- **Automatic**: Applies when creating, redesigning, or polishing multi-element web UI pages, layouts, dialogs, microcopy, or interactive controls.
+- **Explicit**: `/frontend-craft`, `"frontend craft"`, `"ui spec"`, `"前端规范"`, `"UI 规范"`, `"视觉交互"`, `"去 AI 味"`.
+- **Strict Non-Goals**: Does **not** trigger on read-only code reviews (`/agent-review`), branch porting (`/code-sync`), pure non-UI logic, or backend/CLI/infra code. Localized tweaks stay strictly surgical in-file (never loading `references/design-craft-playbook.md` or refactoring untouched legacy code).
+- **Repo conventions win**: Explicit user instructions > repository rules and established design systems > this skill.
 
 ## How It Works
 
 ```mermaid
 flowchart LR
-    A["1. Proportional Recon (In-File vs Repo Tokens + Shell + Shared UI + 1 Sibling)"] --> B["2. Density & Composite Contracts (B2B / 100dvh Workbench / Brand)"]
-    B --> C["3. Tokens & Anti-AI-Slop Discipline"]
-    C --> D["4. 5-State UX, CJK Forms & Framework State Boundaries"]
+    A["1. Proportional Scope (Localized Tweak vs. Lazy-Load references/design-craft-playbook.md)"] --> B["2. Default Youthful Expressive Hierarchy (or Explicit B2B Table Mode)"]
+    B --> C["3. Risk-Graded Dialogs, Crisp Microcopy & Spring Trigger Craft"]
+    C --> D["4. User-Facing Async/CJK Baselines + Live Browser QA & Decision Log"]
 ```
 
-### Core Guardrails at a Glance
+### Core Craft Principles at a Glance
 
-- **Proportional Parity & Composite Contracts**: Reuses/extends existing `PageShell`, `DataTable` (`—` muted empty cells, right-aligned `tabular-nums` numbers/timestamps, sticky right actions folding `> 3` into `⋯`), `Dialog` (`≤ 5` fields) vs `Drawer` (`> 5` fields/previews), and centralized `StatusBadge` maps; caps single-column forms at `640px–800px`, keeps B2B tables above the fold, and bounds asymmetric CSS Grids with `minmax(0, ...)`.
-- **3-Tier Tokens & Anti-AI-Slop**: Enforces `Primitive -> Semantic -> Component` tokens + `@layer` (`90 / 8 / 2` single-neutral ratio); bans purple-pink neon gradients, glowing/nested cards, `> 1` status pill per row, magic hex/px literals, and Emoji UI icons.
-- **5-State Async UX & CJK Forms**: Requires `Loading` (skeleton/`keepPreviousData`, no full-screen filter spinners), split `Empty` (`first-use CTA` vs `Clear Filters`), inline `Error` + `Retry` (never `catch -> return []`), `Overflow` (`min-w-0` + `truncate`), and `Pending` locks; enforces blur-delayed validation (`:user-invalid`), React/DOM CJK IME Enter guard (`(e.nativeEvent?.isComposing ?? e.isComposing) || e.keyCode === 229`), dirty-form leave protection, and `<button type="button">` / `<a href>` + `aria-label` semantics.
-- **Framework State Boundaries & Platform Delegation**: Enforces one-way `pages -> features -> ui` layers, server-cache vs. client-store separation, URL-synced filters/tabs/pagination, synchronous derived state (banning `useEffect` -> `setState` mirrors), and `AbortSignal` race guards; defers evolving HTML/CSS/DOM API details and browser fallbacks to installed web-platform skills (e.g. `modern-web-guidance`) while keeping a minimal offline native-primitive fallback (`<dialog>.showModal()`, `popover`, `@container`, `prefers-reduced-motion`).
+- **Visual Hierarchy & Expressive Default**: Defaults to a **youthful, expressive modern commercial aesthetic** (bold visual contrast, one unmistakable focal anchor per viewport/dialog, crisp 3-tier emphasis separation, task-driven layouts instead of default equal-sized card grids)—switching cleanly to compact table conventions (`—`, `tabular-nums`, sticky actions) when explicitly building a traditional B2B back-office.
+- **Risk-Graded Secondary Dialogs & Crisp Microcopy**: Reversible actions act immediately with an **Undo Toast** (no nagging modal); low-risk local confirms use an **anchored Popover or inline morphing confirm button**; high-stakes/irreversible actions use a focused centered `Dialog` (consequence-explicit title naming the entity, concise blast radius, quiet `Cancel` vs. high-contrast solid action-verb CTA, safe default focus, width-stable `Pending` lock); complex previews/`> 5` fields use a `100dvh` `Drawer`/`Sheet`. Strips vague `"OK"`/`"确定"` buttons and AI marketing filler.
+- **Youthful Trigger Micro-Interactions & Calibrated Anti-AI-Slop**: Actively uses CSS spring curves (`linear()` / `cubic-bezier(0.22, 1.2, 0.36, 1)`) or Motion springs on focal triggers (sliding segmented pills, `:active` press compression, width-stable `Idle -> Pending -> Done` CTA morphs, floating selection bars, origin-aware popovers/dialogs) while keeping high-frequency table/input controls crisp and honoring `prefers-reduced-motion`. Separates expressive craft from cheap AI slop (purple-pink neon gradients, gratuitous glassmorphism, nested/identical card soup, pill spam, emoji icons).
+- **Stack Discipline & Resilient Baselines**: Reuses existing repo stack/components without unapproved package installs; defaults greenfield projects to `React + Base UI / shadcn/ui + Motion` after inspecting real source/docs/license (`Remotion` video-only). Preserves full interaction & 5 async states (`Loading / Empty / Error / Overflow / Pending`, never `catch { return []; }`) and CJK IME `Enter` submission guard (`isComposing || keyCode === 229`).
+- **Capability-Adaptive Research, Live Browser QA & Decision Log**: Builds one representative page first on 0-to-1 work, optionally consults 2–3 real commercial benchmarks when online (`refero.design`, `mobbin.com`, `raunofreiberg.com/craft`, `motion-primitives.com`, `animate-ui.com`, `reactbits.dev`), requires live desktop + mobile browser verification whenever preview/browser tools exist (reporting honest `Not verified` when unavailable), and delivers a concise Design Decision Log on non-trivial UI changes.
 
 ## Example Output
 
 <details>
-<summary><strong>Preview real output</strong> — proportional recon + 5-state B2B table & CJK IME form guardrails</summary>
+<summary><strong>Preview real output</strong> — youthful visual hierarchy, risk-graded confirmation, spring trigger & decision log</summary>
 
 ```markdown
-Prompt: Build the Orders list page with search, status filter, and a quick-note modal.
+Prompt: Build `WorkspaceSettingsPage.tsx` with a Public/Team/Private switcher, reversible Archive, and permanent Delete.
 
-Applied guardrails (grounded in repo tokens & `PageShell` / `DataTable` primitives):
-- Proportional recon: reused `PageShell`, `DataTable`, and centralized `ORDER_STATUS_TONE` map (`statusMap.ts:12`) instead of introducing new card chrome or a second icon library.
-- Layout & density (B2B compact): inline filter strip keeps the table above the fold; amount & timestamp columns right-aligned with `tabular-nums`; missing fields render muted `—`; `Dialog` (`≤5` fields) used for quick-note.
-- 5-state async completeness:
-  - Loading: initial skeleton matching row height + `keepPreviousData` on filter change (no full-screen spinner).
-  - Empty: distinct first-use CTA vs. zero-match `Clear Filters` button.
-  - Error: inline banner + `Retry` preserving active filters (never `catch { return []; }`).
-  - Overflow: `min-w-0` + `truncate` on customer email & order note cells.
-  - Pending: submit button locked (`aria-busy`) with fixed width during save.
-- CJK IME & state hygiene: quick-note Enter handler guards `(e.nativeEvent?.isComposing ?? e.isComposing) || e.keyCode === 229`; filter/page state synced to URL search params with `AbortSignal` on search queries.
+Applied visual & interaction craft (reusing `PageShell` & semantic tokens, zero new packages):
+- Hierarchy & emphasis: split the screen into a calm settings canvas with one focal Visibility switcher, muted workspace metadata (`·`-separated), and a visually isolated high-contrast Danger Zone at the bottom.
+- Risk-graded dialogs & microcopy:
+  - Archive Workspace (reversible): archives immediately + bottom Undo Toast ("Workspace archived" + "Undo")—no blocking modal.
+  - Delete Workspace (irreversible): centered confirmation Dialog titled `Delete "Studio Core"?`, 1-line blast radius, quiet `Keep Workspace` default focus vs. solid danger `Delete Workspace` CTA with width-stable `aria-busy` pending lock.
+- Youthful trigger micro-interaction: Visibility segmented control uses a CSS spring sliding active indicator (`cubic-bezier(0.22, 1.2, 0.36, 1)`) + `scale(0.97)` press compression, falling back to instant highlight under `prefers-reduced-motion`.
+- Verification: `Not verified: live browser / viewport check (no local dev server or browser tool in this environment)`.
+
+**Design Decisions**
+- **Archive flow**: immediate action + Undo Toast instead of a confirm dialog (rejected: modal confirmation adds friction to a reversible action).
+- **Switcher motion**: pure CSS spring indicator instead of installing `motion` (rejected: adding an unapproved dependency to an existing repo).
 ```
 
 </details>

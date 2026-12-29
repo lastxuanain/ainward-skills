@@ -313,10 +313,15 @@ class SkillsLintTestCase(unittest.TestCase):
             ],
             "frontend-craft": [
                 "Precedence",
+                "<skill-dir>/references/design-craft-playbook.md",
+                "tabular-nums",
+                "Undo",
+                "prefers-reduced-motion",
+                "catch { return []; }",
                 "isComposing",
                 "229",
-                "catch { return []; }",
-                "modern-web-guidance",
+                "Not verified",
+                "Remotion",
             ],
             "project-evolution": [
                 "Authorization Boundary",
@@ -363,6 +368,49 @@ class SkillsLintTestCase(unittest.TestCase):
                 marker,
                 charter_text,
                 f"Reviewer charter redline {marker!r} missing from skills/agent-review/references/reviewer-charter.md",
+            )
+
+        # Keep frontend-craft SKILL.md lean (single-source split with references/design-craft-playbook.md)
+        # and focused on UI visual & interaction craft (no pure-engineering / Google Web-API bloat).
+        frontend_craft_raw = (SKILLS_DIR / "frontend-craft" / "SKILL.md").read_text(encoding="utf-8")
+        frontend_craft_lines = frontend_craft_raw.splitlines()
+        self.assertLessEqual(
+            len(frontend_craft_lines),
+            105,
+            f"skills/frontend-craft/SKILL.md should stay concise (<= 105 lines, got {len(frontend_craft_lines)}); keep detailed recipes in references/design-craft-playbook.md",
+        )
+        frontend_craft_skill = re.sub(r"\s+", " ", frontend_craft_raw)
+        for deprecated_marker in (
+            "modern-web-guidance",
+            "Zustand",
+            "AbortSignal",
+            "pages -> features -> ui",
+            "refero.design",
+            "mobbin.com",
+        ):
+            self.assertNotIn(
+                deprecated_marker,
+                frontend_craft_skill,
+                f"Deprecated or playbook-only marker {deprecated_marker!r} must not appear in skills/frontend-craft/SKILL.md",
+            )
+
+        playbook_path = SKILLS_DIR / "frontend-craft" / "references" / "design-craft-playbook.md"
+        self.assertTrue(playbook_path.is_file(), f"Missing lazy-loaded design craft playbook: {playbook_path}")
+        playbook_text = re.sub(r"\s+", " ", playbook_path.read_text(encoding="utf-8"))
+        for marker in (
+            "3-Tier Visual Weight Separation",
+            "Risk-Graded Confirmation Ladder",
+            "Crisp Commercial Microcopy Rubric",
+            "Youthful Trigger Micro-Interaction Catalog",
+            "prefers-reduced-motion",
+            "https://refero.design/",
+            "https://mobbin.com/",
+            "Not verified",
+        ):
+            self.assertIn(
+                marker,
+                playbook_text,
+                f"Design craft playbook marker {marker!r} missing from skills/frontend-craft/references/design-craft-playbook.md",
             )
 
     def test_plugin_manifests_and_changelog_parity(self) -> None:
@@ -609,7 +657,7 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 14, "Expected at least 14 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 15, "Expected at least 15 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",

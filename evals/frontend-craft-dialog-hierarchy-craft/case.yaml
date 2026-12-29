@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: frontend-craft-dialog-hierarchy-craft
+description: Verify frontend-craft auto-triggers on a modern SaaS settings page, establishes clear visual hierarchy and focal emphasis, uses Undo feedback for reversible archive vs. a consequence-clear destructive dialog for delete, applies youthful spring micro-interactions without unapproved package installs, and reports design decisions plus honest live-browser Not verified status.
+tags: [frontend-craft, visual-hierarchy, dialogs, microcopy, micro-interactions]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Write, Edit, Skill]
