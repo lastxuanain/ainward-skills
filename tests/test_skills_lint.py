@@ -315,6 +315,9 @@ class SkillsLintTestCase(unittest.TestCase):
                 "Precedence",
                 "<skill-dir>/references/design-craft-playbook.md",
                 "tabular-nums",
+                "anti-legacy-UI-kit",
+                "resize: none",
+                "placeholder",
                 "Undo",
                 "prefers-reduced-motion",
                 "catch { return []; }",
@@ -399,6 +402,11 @@ class SkillsLintTestCase(unittest.TestCase):
         playbook_text = re.sub(r"\s+", " ", playbook_path.read_text(encoding="utf-8"))
         for marker in (
             "3-Tier Visual Weight Separation",
+            "Modern Surface, Control & Anti-Legacy-UI-Kit Craft",
+            "Token-first & theme-polarity rule",
+            "Anti-Legacy-UI-Kit Smell Table",
+            "autoInsertSpace",
+            "resize: none",
             "Risk-Graded Confirmation Ladder",
             "Crisp Commercial Microcopy Rubric",
             "Youthful Trigger Micro-Interaction Catalog",
@@ -657,7 +665,7 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 15, "Expected at least 15 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 16, "Expected at least 16 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",

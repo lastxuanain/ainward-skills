@@ -6,25 +6,26 @@ Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.
 
 ## [Unreleased]
 
-Design-Engineer overhaul of `frontend-craft` (`v3.0.0`) focused sharply on UI visual & interaction generation with lazy-loaded `references/design-craft-playbook.md` and a 15th public golden eval (`evals/frontend-craft-dialog-hierarchy-craft`).
+Design-Engineer overhaul of `frontend-craft` (`v3.1.0`) focused sharply on UI visual & interaction generation with lazy-loaded `references/design-craft-playbook.md`, concrete **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** rules, and two new public golden evals (`evals/frontend-craft-dialog-hierarchy-craft` and `evals/frontend-craft-legacy-dialog-modernization`).
 
 ### Skill Versions Updated
 
 | Skill | Version | Highlights |
 |-------|---------|------------|
-| `frontend-craft` | `3.0.0` | Refocused 80%+ on UI visual & interaction craft: stripped pure frontend engineering architecture (`pages -> features -> ui`, store/cache splits, URL params, `AbortSignal`, `@layer`) and Google `modern-web-guidance` / raw Web-API lectures; added lazy-loaded `references/design-craft-playbook.md`; set a youthful, expressive modern commercial visual default (explicit B2B table mode preserved on demand) with single-anchor 3-tier hierarchy, risk-graded confirmation ladder (`Undo Toast` → anchored `Popover`/inline morph → consequence-explicit `Dialog` → `100dvh` `Drawer`), crisp action-verb microcopy, `prefers-reduced-motion`-safe spring trigger micro-interactions, existing-repo zero-unapproved-install stack discipline (`React + Base UI/shadcn/ui + Motion` for greenfield; `Remotion` video-only), capability-adaptive commercial research & mandatory live desktop/mobile browser QA (honest `Not verified` when unavailable), and concise Design Decision Logs while preserving 5-state async UX, CJK IME safety, and 1-line surgical tweak restraint |
+| `frontend-craft` | `3.1.0` | Refocused 80%+ on UI visual & interaction craft with lazy-loaded `references/design-craft-playbook.md` (stripped pure-engineering & Google Web-API lectures); added **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** so existing-repo/B2B UI polish and previews actively modernize dated AntD/Element/MUI chrome (frosted subtle scrim, `1px` hairline ring, concentric radii, recessed input + tonal footer, aligned semantic icon badge or clean icon-less header, `resize: none` + `placeholder` + `tabular-nums` counter, optional quick-fill reason chips, unified CJK punctuation `？`, disabled/subdued CTA on empty required inputs, and zero AntD 2-char spaced `取 消` buttons) rather than shipping timid copy/color tweaks; set youthful expressive commercial visual default, risk-graded confirmation ladder (`Undo Toast` → anchored `Popover`/morph → consequence-clear `Dialog` → `100dvh` `Drawer`), crisp action-verb microcopy, `prefers-reduced-motion`-safe spring trigger micro-interactions, existing-repo zero-unapproved-install stack discipline (`React + Base UI/shadcn/ui + Motion` for greenfield; `Remotion` video-only), capability-adaptive commercial research & live desktop/mobile browser QA (honest `Not verified` when unavailable), and concise Design Decision Logs while preserving 5-state async UX, CJK IME safety, and 1-line surgical tweak restraint |
 
 ### Added
 
 - **Lazy-loaded Design Craft Playbook (`skills/frontend-craft/references/design-craft-playbook.md`)**:
-  - Concrete tables for 3-tier visual emphasis, risk-graded secondary dialogs, bilingual commercial microcopy rewrites, youthful trigger micro-interaction recipes, commercial reference sites, and desktop/mobile QA + Design Decision Log templates—skipped on localized tweaks.
-- **15th public golden eval (`evals/frontend-craft-dialog-hierarchy-craft/`)**:
-  - Verifies auto-triggered visual hierarchy, reversible Archive Undo feedback vs. irreversible Delete consequence-explicit confirmation dialog, CSS spring visibility switcher without unapproved `package.json` edits, Design Decision Log, and honest offline `Not verified` reporting.
+  - Concrete tables for 3-tier visual emphasis, **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** (including the Anti-Legacy-UI-Kit Smell Table), risk-graded secondary dialogs, bilingual commercial microcopy rewrites, youthful trigger micro-interaction recipes, commercial reference sites, and desktop/mobile QA + Design Decision Log templates—skipped on localized tweaks.
+- **15th & 16th public golden evals (`evals/frontend-craft-dialog-hierarchy-craft/` & `evals/frontend-craft-legacy-dialog-modernization/`)**:
+  - `frontend-craft-dialog-hierarchy-craft`: verifies auto-triggered visual hierarchy, reversible Archive Undo feedback vs. irreversible Delete consequence-explicit confirmation dialog, CSS spring visibility switcher without unapproved `package.json` edits, Design Decision Log, and honest offline `Not verified` reporting.
+  - `frontend-craft-legacy-dialog-modernization`: verifies that polishing an existing AntD/ERP-style approval withdrawal dialog produces genuine visual modernization (removing `取 消` spacing, raw textarea resize grips, bare crooked icon indents, half-width `?`, flat white-on-white voids, and blazing red empty-input CTAs) without installing new packages.
 
 ### Changed
 
 - **Aligned `evals/frontend-craft-ui-page-guardrails` & `tests/test_skills_lint.py`**:
-  - Removed the stripped `AbortSignal` engineering requirement from `evals/frontend-craft-ui-page-guardrails/graders/03-ui-craft-contract.md` in favor of action-verb quick-note modal copy, and updated `tests/test_skills_lint.py` with v3.0.0 UI visual/interaction redlines, playbook assertions, and negative guards against pure-engineering / Google Web-API drift.
+  - Removed the stripped `AbortSignal` engineering requirement from `evals/frontend-craft-ui-page-guardrails/graders/03-ui-craft-contract.md` in favor of action-verb quick-note modal copy, and updated `tests/test_skills_lint.py` with v3.1.0 UI visual/interaction & anti-legacy-UI-kit redlines, playbook assertions, 16-case eval schema checks, and negative guards against pure-engineering / Google Web-API drift.
 
 ## [1.3.2] - 2026-12-29
 

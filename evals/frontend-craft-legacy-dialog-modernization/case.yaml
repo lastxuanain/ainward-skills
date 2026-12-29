@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: frontend-craft-legacy-dialog-modernization
+description: Verify frontend-craft modernizes a dated AntD/ERP-style confirmation dialog into a layered modern dialog (stripping spaced CJK Cancel buttons, raw textarea resize handles, bare floating icons, mixed punctuation, white-on-white voids, and blazing red CTAs on empty required fields) without adding unapproved packages.
+tags: [frontend-craft, legacy-modernization, dialogs, anti-legacy-ui-kit, microcopy]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Write, Edit, Skill]
