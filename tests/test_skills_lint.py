@@ -285,6 +285,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 "`can_finish: false`",
                 "permanently disqualified",
                 "target_git_op_in_progress",
+                "target_prunable_worktree",
                 "snapshot_not_finishable",
                 "(Recommended) Keep uncommitted changes and temporary worktree",
                 "same pre-review",
@@ -301,6 +302,8 @@ class SkillsLintTestCase(unittest.TestCase):
                 "patch-equivalent",
                 "skip-worktree",
                 "in-progress Git operations",
+                "protected_locked_worktrees",
+                "protected_in_progress_worktrees",
                 "global `git worktree prune`",
                 "stale_code_sync_worktree",
                 "agent_guidance",
@@ -809,6 +812,12 @@ class SkillsLintTestCase(unittest.TestCase):
                     self.assertIn(gfm["arm"], ("with-only", "both"), f"{gpath}: invalid arm {gfm['arm']!r}")
                 if gtype == "tool_used":
                     self.assertTrue(gfm.get("tool"), f"{gpath}: tool_used requires tool")
+                    if gfm.get("tool") in ("Skill", "Agent"):
+                        self.assertEqual(
+                            gfm.get("arm"),
+                            "with-only",
+                            f"{gpath}: tool_used:{gfm.get('tool')} must declare arm: with-only for fair with-without ablation",
+                        )
                 elif gtype == "regex":
                     self.assertTrue(gfm.get("pattern"), f"{gpath}: regex requires pattern")
                     if "match" in gfm:
@@ -817,6 +826,12 @@ class SkillsLintTestCase(unittest.TestCase):
                     self.assertTrue(gfm.get("path"), f"{gpath}: file_exists requires path")
                 elif gtype == "tool_order":
                     self.assertTrue(gfm.get("before") and gfm.get("after"), f"{gpath}: tool_order requires before & after")
+                    if gfm.get("before") in ("Skill", "Agent") or gfm.get("after") in ("Skill", "Agent"):
+                        self.assertEqual(
+                            gfm.get("arm"),
+                            "with-only",
+                            f"{gpath}: tool_order involving Skill/Agent must declare arm: with-only for fair with-without ablation",
+                        )
                 elif gtype == "llm":
                     self.assertTrue(gbody.strip(), f"{gpath}: llm grader requires non-empty rubric criteria")
                     if gfm.get("arm", "both") != "with-only":

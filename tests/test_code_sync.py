@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -1259,6 +1260,35 @@ class CodeSyncTestCase(unittest.TestCase):
         parents = git(self.repo, "rev-list", "--parents", "-n", "1", fin["commit_sha"]).stdout.strip().split()[1:]
         self.assertEqual(parents, [base_sha])
         self.assertFalse(temp_wt.exists())
+
+    def test_prunable_target_worktree_detected_in_sense_and_refused_in_prepare(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/prunable-source")
+        stale_wt = self.tmp_root / "stale-main-wt"
+        git(self.repo, "worktree", "add", str(stale_wt), "main")
+        shutil.rmtree(stale_wt)
+
+        sensed = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        target = sensed["target"]
+        self.assertIsNone(target["mounted_worktree"])
+        self.assertEqual(pathlib.Path(target["prunable_worktree"]).name, "stale-main-wt")
+        self.assertTrue(target["needs_decision"])
+        self.assertEqual(target["decision_reason"], "target_prunable_worktree")
+        self.assertIsNone(target["audit_target_ref"])
+
+        prep_err = run_cli("prepare", "--repo", str(self.repo), "--target", "main", expect_rc=1)
+        self.assertEqual(prep_err["error_code"], "target_prunable_worktree")
+        self.assertIn("agent_guidance", prep_err)
+        self.assertIn("git worktree remove", prep_err["agent_guidance"])
+        self.assertNotIn("git worktree prune", prep_err["error"])
+
+        # After targeted removal of the stale prunable registration, sense & prepare succeed cleanly.
+        git(self.repo, "worktree", "remove", str(stale_wt))
+        sensed_ok = run_cli("sense", "--repo", str(self.repo), "--target", "main")
+        self.assertFalse(sensed_ok["target"]["needs_decision"])
+        self.assertIsNone(sensed_ok["target"]["prunable_worktree"])
+        prep_ok = run_cli("prepare", "--repo", str(self.repo), "--target", "main")
+        self.assertTrue(prep_ok["created_temp_worktree"])
+        git(self.repo, "worktree", "remove", prep_ok["landing_path"])
 
 
 if __name__ == "__main__":

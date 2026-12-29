@@ -1096,6 +1096,8 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertEqual(cs_mod.MARKER_FILENAME, rc_mod.CODE_SYNC_MARKER_FILENAME)
         self.assertEqual(cs_mod.MARKER_SCHEMA_VERSION, rc_mod.CODE_SYNC_MARKER_SCHEMA_VERSION)
         self.assertEqual(cs_mod.REGENERABLE_CACHE_DIRS, rc_mod.REGENERABLE_CACHE_DIRS)
+        self.assertEqual(cs_mod.DEPENDENCY_CACHE_DIRS, rc_mod.DEPENDENCY_CACHE_DIRS)
+        self.assertTrue(cs_mod.DEPENDENCY_CACHE_DIRS.issubset(cs_mod.REGENERABLE_CACHE_DIRS))
         self.assertEqual(cs_mod.REGENERABLE_NOISE_FILES, rc_mod.REGENERABLE_NOISE_FILES)
         self.assertEqual(cs_mod.REGENERABLE_NOISE_SUFFIXES, rc_mod.REGENERABLE_NOISE_SUFFIXES)
         self.assertEqual(cs_mod.MAX_IGNORED_DIR_WALK_FILES, rc_mod.MAX_IGNORED_DIR_WALK_FILES)
@@ -1106,10 +1108,13 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         rc_fns = {n.name: n for n in rc_tree.body if isinstance(n, ast.FunctionDef)}
 
         shared_exact = (
+            "build_collapsed_env_probe_pathspecs",
             "detect_in_progress_git_ops",
             "detect_index_special_flags",
+            "escape_git_glob_pathspec",
             "format_in_progress_git_ops",
             "format_index_special_flags",
+            "is_collapsed_dependency_dir",
             "is_collapsed_regenerable_cache_dir",
             "is_regenerable_noise_file",
             "normalize_relpath",
@@ -1426,6 +1431,126 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertTrue(dirty_wt.is_dir())
         self.assertEqual((dirty_gd / "index.lock").read_bytes(), b"late writer")
         (dirty_gd / "index.lock").unlink()
+
+    def test_dependency_dir_env_fixtures_do_not_block_while_project_cache_and_tracked_dirs_stay_protected(self) -> None:
+        """Collapsed node_modules/.venv fixtures must not false-block; dist/.env* & tracked ops/venv/.env* must survive."""
+        commit_file(
+            self.repo,
+            ".gitignore",
+            "node_modules/\n.venv/\nvenv/\ndist/\n.env\n.env.*\n",
+            "chore: gitignore deps and dist",
+        )
+        # Track a file inside ops/venv/ so Git never collapses ops/venv/ as a pure dependency dir.
+        p_ops = self.repo / "ops" / "venv" / "helper.py"
+        p_ops.parent.mkdir(parents=True, exist_ok=True)
+        p_ops.write_text("# tracked helper\n", encoding="utf-8")
+        git(self.repo, "add", "-f", "ops/venv/helper.py")
+        git(self.repo, "commit", "-m", "feat: track ops/venv helper")
+
+        git(self.repo, "checkout", "-b", "feat/deps-env")
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        wt = pathlib.Path(prep["landing_path"])
+
+        # Seed realistic third-party dependency fixtures (must NOT block code-sync or downgrade repo-clean to yellow).
+        for rel in (
+            "node_modules/dotenv/tests/.env.example",
+            "node_modules/some-pkg/.env.defaults",
+            "apps/web/node_modules/pkg/.env",
+            ".venv/lib/python3.12/site-packages/pkg/.env.template",
+            "dist/node_modules/inner/.env.example",
+        ):
+            fp = wt / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text("PKG_FIXTURE=1\n", encoding="utf-8")
+            backdate_path(fp, 3600)
+        (wt / "dist" / "bundle.js").write_text("console.log('ok');\n", encoding="utf-8")
+
+        # 1. With ONLY third-party dep fixtures + dist bundle: code-sync snapshot is finishable and repo-clean is GREEN.
+        (wt / "core.py").write_text("def compute(x):\n    return x + 11\n", encoding="utf-8")
+        cs_ok = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "deps-ok.json"),
+        )
+        self.assertTrue(cs_ok["can_finish"], msg=cs_ok)
+        self.assertEqual(cs_ok["unique_ignored_files"], [])
+
+        git(wt, "checkout", "--", "core.py")
+        backdate_worktree_admin(wt, 3600)
+        wt_gd = pathlib.Path(git(wt, "rev-parse", "--git-dir").stdout.strip())
+        if not wt_gd.is_absolute():
+            wt_gd = (wt / wt_gd).resolve()
+        backdate_path(wt_gd / "ainward-code-sync.json", 3600)
+
+        rc_green = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-deps-green.json"),
+        )
+        wt_item = next(it for it in rc_green["items"] if it["category"] == "worktree" and it["path"] == str(wt))
+        self.assertEqual(wt_item["zone"], "green", msg=wt_item)
+        self.assertEqual(wt_item["details"]["unique_ignored_paths"], [])
+
+        # 2. Project-owned dist/.env.local and non-collapsed tracked ops/venv/.env.local MUST STILL be protected!
+        for rel, body in (
+            ("dist/.env.local", "DIST_SECRET=1\n"),
+            ("ops/venv/.env.local", "OPS_SECRET=2\n"),
+        ):
+            fp = wt / rel
+            fp.parent.mkdir(parents=True, exist_ok=True)
+            fp.write_text(body, encoding="utf-8")
+            backdate_path(fp, 3600)
+
+        (wt / "core.py").write_text("def compute(x):\n    return x + 12\n", encoding="utf-8")
+        cs_blocked = run_script(
+            CODE_SYNC_SCRIPT,
+            "snapshot",
+            "--repo",
+            str(self.repo),
+            "--worktree",
+            str(wt),
+            "--target",
+            "main",
+            "--base-sha",
+            prep["base_sha"],
+            "--files",
+            "core.py",
+            "--snapshot-out",
+            str(self.tmp_root / "deps-blocked.json"),
+        )
+        self.assertFalse(cs_blocked["can_finish"])
+        self.assertEqual(cs_blocked["unique_ignored_files"], ["dist/.env.local", "ops/venv/.env.local"])
+
+        git(wt, "checkout", "--", "core.py")
+        rc_yellow = run_script(
+            REPO_CLEAN_SCRIPT,
+            "scan",
+            "--repo",
+            str(self.repo),
+            "--scope",
+            "git",
+            "--snapshot-out",
+            str(self.tmp_root / "rc-deps-yellow.json"),
+        )
+        wt_item_y = next(it for it in rc_yellow["items"] if it["category"] == "worktree" and it["path"] == str(wt))
+        self.assertEqual(wt_item_y["zone"], "yellow")
+        self.assertEqual(wt_item_y["details"]["unique_ignored_paths"], ["dist/.env.local", "ops/venv/.env.local"])
 
 
 if __name__ == "__main__":

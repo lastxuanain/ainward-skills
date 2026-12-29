@@ -132,7 +132,7 @@ git clone https://github.com/lastxuanain/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --status
 ```
 
-When `agent-review` is selected, `link.sh` also links host-native read-only reviewer adapters into `~/.claude/agents/agent-review.md` (disabling `Write`/`Edit`/`NotebookEdit`), `~/.codex/agents/agent-review.toml` (OS-level `sandbox_mode = "read-only"`), `~/.config/opencode/agents/agent-review.md` (`mode: subagent`, `permission: { edit: deny, task: deny }`), and `~/.cursor/agents/agent-review.md` (`readonly: true`), while preserving any existing local files or foreign symlinks. *(For Antigravity, `link.sh` links skills only—use Option 2 Native Plugin to register Antigravity's read-only `agents/agent-review.md`.)*
+When `agent-review` is selected, `link.sh` also links host-native read-only reviewer adapters into `~/.claude/agents/agent-review.md` (disabling `Write`/`Edit`/`NotebookEdit`), `~/.codex/agents/agent-review.toml` (OS-level `sandbox_mode = "read-only"`), `~/.config/opencode/agents/agent-review.md` (`mode: subagent`, `permission: { edit: deny, task: deny }`), and `~/.cursor/agents/agent-review.md` (`readonly: true`), while preserving any existing local files or foreign symlinks and skipping auto-detected hosts (Claude Code, Antigravity) that already have the full native plugin installed to prevent duplicate registration. *(For Antigravity without a native plugin, `link.sh` links skills only and prints a notice—use Option 2 Native Plugin to register Antigravity's read-only `agents/agent-review.md`.)*
 
 ### Option 2: Native Plugin Install (Claude Code, Antigravity & Codex)
 

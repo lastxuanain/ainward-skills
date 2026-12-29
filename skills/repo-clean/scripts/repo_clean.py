@@ -73,6 +73,20 @@ REGENERABLE_CACHE_DIRS = {
     "Pods",
 }
 
+# Third-party dependency/toolchain trees (subset of REGENERABLE_CACHE_DIRS) whose collapsed
+# ignored trees are never walked for `.env*` fixtures (avoids false blockers on npm/venv packages).
+DEPENDENCY_CACHE_DIRS = {
+    "node_modules",
+    ".venv",
+    "venv",
+    "Pods",
+    ".tox",
+    ".nox",
+    ".eggs",
+    ".gradle",
+    "DerivedData",
+}
+
 REGENERABLE_NOISE_FILES = {
     ".DS_Store",
     "Thumbs.db",
@@ -529,6 +543,39 @@ def is_collapsed_regenerable_cache_dir(raw_relpath: str, wt_path: str) -> bool:
     return os.path.isdir(abs_p) and not os.path.islink(abs_p)
 
 
+def is_collapsed_dependency_dir(raw_relpath: str, wt_path: str) -> bool:
+    """True when Git collapsed an untracked ignored third-party dependency/venv directory."""
+    norm_raw = normalize_relpath(raw_relpath)
+    if not norm_raw.endswith("/"):
+        return False
+    rel = norm_raw.rstrip("/")
+    if not rel:
+        return False
+    base = rel.split("/")[-1]
+    if base not in DEPENDENCY_CACHE_DIRS:
+        return False
+    abs_p = os.path.join(wt_path, rel)
+    return os.path.isdir(abs_p) and not os.path.islink(abs_p)
+
+
+def escape_git_glob_pathspec(path: str) -> str:
+    """Escape Git glob pathspec metacharacters so a literal directory prefix stays exact."""
+    return "".join(("\\" + ch if ch in "\\*?[]" else ch) for ch in path)
+
+
+def build_collapsed_env_probe_pathspecs(probe_dirs: Sequence[str]) -> List[str]:
+    """Build scoped Git :(glob) pathspecs probing .env* inside non-dependency cache dirs only."""
+    specs: List[str] = []
+    for rel_dir in probe_dirs:
+        escaped = escape_git_glob_pathspec(rel_dir)
+        specs.append(f":(glob){escaped}/.env*")
+        specs.append(f":(glob){escaped}/**/.env*")
+    for dep in sorted(DEPENDENCY_CACHE_DIRS):
+        specs.append(f":(exclude,glob)**/{dep}/**")
+        specs.append(f":(exclude,glob){dep}/**")
+    return specs
+
+
 def is_active_cache_path(relpath: str) -> bool:
     """Broad fail-safe filter keeping active build/cache trees out of kept-worktree scratch cleanup."""
     norm = normalize_relpath(relpath).rstrip("/")
@@ -667,8 +714,13 @@ def inspect_worktree_ignored_files(
             )
 
     walked_count = 0
+    collapsed_env_probe_dirs: List[str] = []
     for raw_rel in ignored_relpaths:
         if is_collapsed_regenerable_cache_dir(raw_rel, wt_path):
+            if not is_collapsed_dependency_dir(raw_rel, wt_path):
+                rel_dir = normalize_relpath(raw_rel).rstrip("/")
+                if rel_dir and rel_dir not in collapsed_env_probe_dirs:
+                    collapsed_env_probe_dirs.append(rel_dir)
             continue
         rel = normalize_relpath(raw_rel).rstrip("/")
         if not rel:
@@ -708,26 +760,30 @@ def inspect_worktree_ignored_files(
                     unverifiable = True
                     unverifiable_reasons.append(f"cannot scan ignored dir {cur_rel}: {exc}")
 
-    # --ignored=matching may report just "dist/" (or an ignored parent
-    # containing a cache). Ask Git for env files without hashing build output.
-    if any(path.endswith("/") for path in ignored_relpaths):
-        env_files = run_git(
-            wt_path, ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", ":(glob)**/.env*"],
-            binary=True,
-        )
-        if env_files.returncode != 0 or env_files.stderr.strip():
-            unverifiable = True
-            unverifiable_reasons.append("cannot enumerate ignored .env files: " + os.fsdecode(env_files.stderr).strip())
-        else:
-            for raw in env_files.stdout.split(b"\x00"):
-                if not raw:
-                    continue
-                rel = os.fsdecode(raw)
-                if rel != normalize_relpath(rel):
-                    unverifiable = True
-                    unverifiable_reasons.append(f"ambiguous ignored path: {rel}")
-                    continue
-                evaluate_file(rel, os.path.join(wt_path, rel))
+    # --ignored=matching may collapse project build/cache dirs like "dist/" or "build/".
+    # Probe only those skipped non-dependency cache dirs for .env* without walking node_modules/.venv.
+    if collapsed_env_probe_dirs:
+        chunk_size = 50
+        for i in range(0, len(collapsed_env_probe_dirs), chunk_size):
+            specs = build_collapsed_env_probe_pathspecs(collapsed_env_probe_dirs[i : i + chunk_size])
+            env_files = run_git(
+                wt_path,
+                ["ls-files", "--others", "--ignored", "--exclude-standard", "-z", "--", *specs],
+                binary=True,
+            )
+            if env_files.returncode != 0 or env_files.stderr.strip():
+                unverifiable = True
+                unverifiable_reasons.append("cannot enumerate ignored .env files: " + os.fsdecode(env_files.stderr).strip())
+            else:
+                for raw in env_files.stdout.split(b"\x00"):
+                    if not raw:
+                        continue
+                    rel = os.fsdecode(raw)
+                    if rel != normalize_relpath(rel):
+                        unverifiable = True
+                        unverifiable_reasons.append(f"ambiguous ignored path: {rel}")
+                        continue
+                    evaluate_file(rel, os.path.join(wt_path, rel))
 
     identical.sort(key=lambda x: x["path"])
     unique.sort(key=lambda x: x["path"])

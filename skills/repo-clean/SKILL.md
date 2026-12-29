@@ -8,7 +8,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.3"
+  version: "3.2.4"
 ---
 
 # Repo Clean (低心智负担仓库与关联工作区清理)
@@ -75,7 +75,9 @@ items and clear user confirmation.
      to `🟡` with pre-bundled previews.
 2. **Clean exit (`summary.total_candidates == 0`)**: confirm clean in 2 lines
    (mention optional `git fetch --prune` only if `repo.remotes` is non-empty;
-   no question card).
+   if `summary.protected_locked_worktrees` or
+   `summary.protected_in_progress_worktrees` is non-empty, add 1 line noting
+   those skipped locked/busy worktrees; no question card).
 3. **Digest `🟡` items**: use each `🟡` item's bundled `preview` fields
    (`commits_ahead`, `diff_stat`, `status_entries`, `unique_ignored_files`,
    scratch file `text` up to 50 lines). Spot-check target files on
@@ -89,7 +91,9 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
 
 - **Headline (1 line)**:
   `扫描完成：共 X 项可归整（约释放 Y MB）｜ 🟢 确定安全 A 项 ｜ 🟡 需拍板 B 项`
-  *(append a 1-line passive tip only when `repo.git_dir_large_tip` is `true`)*.
+  *(append a 1-line passive tip only when `repo.git_dir_large_tip` is `true`,
+  and add 1 brief protection note whenever `summary.protected_locked_worktrees`
+  or `summary.protected_in_progress_worktrees` is non-empty)*.
 - **`🟢 确定安全（A 项）`** *(omit if `A = 0`)*: compact bullets (`#ID` + short
   name/link + notable size + 2–4 word reason; for worktrees with
   `details.identical_ignored_paths`, note e.g. `含与主仓一致的 .env`; for

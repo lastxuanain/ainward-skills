@@ -218,6 +218,22 @@ PY
   grep -q '"ainward-skills"' "$cfg" 2>/dev/null && ! grep -q '"exclude"[^]]*"ainward-skills"' "$cfg" 2>/dev/null
 }
 
+has_full_native_plugin() {
+  case "$1" in
+    antigravity)
+      [ -e "$HOME/.gemini/config/plugins/ainward-skills" ] \
+        || [ -L "$HOME/.gemini/config/plugins/ainward-skills" ] \
+        || antigravity_plugins_json_has_suite
+      return $? ;;
+    claude)
+      [ -f "$HOME/.claude/plugins/installed_plugins.json" ] \
+        && grep -q '"ainward-skills@' "$HOME/.claude/plugins/installed_plugins.json" 2>/dev/null
+      return $? ;;
+    *)
+      return 1 ;;
+  esac
+}
+
 warn_plugin_coexistence() {
   case "$1" in
     antigravity)
@@ -343,7 +359,9 @@ else
 fi
 
 TARGETS=()
+EXPLICIT_TARGETS="false"
 if [ -n "$TARGETS_CSV" ]; then
+  EXPLICIT_TARGETS="true"
   old_ifs="$IFS"; IFS=','
   for t in $TARGETS_CSV; do
     t="$(trim "$t")"; [ -z "$t" ] && continue
@@ -369,6 +387,13 @@ for target in "${TARGETS[@]}"; do
   tdir="$(target_dir_for "$target")"; echo "==> $target ($tdir)"
   if [ "$UNLINK" = "false" ]; then
     warn_plugin_coexistence "$target"
+    if [ "$EXPLICIT_TARGETS" = "false" ] && [ "$STATUS_ONLY" = "false" ] && has_full_native_plugin "$target"; then
+      echo "  SKIP    $target (full native plugin already installed; pass --targets $target to force symlinks or --targets $target --unlink to remove old symlinks)"
+      continue
+    fi
+    if [ "$target" = "antigravity" ] && ! has_full_native_plugin "antigravity" && [ "$LINK_AGENTS" = "true" ] && csv_contains "$SELECTED_CSV" "agent-review"; then
+      echo "  NOTE    Antigravity link.sh syncs skills only (omits native read-only agents/agent-review.md); register this clone in ~/.gemini/config/plugins.json for host-enforced read-only review"
+    fi
     if [ "$STATUS_ONLY" = "false" ] && [ ! -d "$tdir" ]; then
       echo "  ${prefix_dry}MKDIR   $tdir"; if [ "$DRY_RUN" = "false" ]; then mkdir -p "$tdir"; fi
     fi

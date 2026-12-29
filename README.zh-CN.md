@@ -137,7 +137,7 @@ git clone https://gitee.com/lteworkplace/ainward-skills.git ~/ainward-skills
 ~/ainward-skills/scripts/link.sh --status
 ```
 
-选中 `agent-review` 时，`link.sh` 会自动将对应宿主的只读审查子 Agent 软链到 `~/.claude/agents/agent-review.md`（禁用 `Write`/`Edit`/`NotebookEdit`）、`~/.codex/agents/agent-review.toml`（OS 级 `sandbox_mode = "read-only"`）、`~/.config/opencode/agents/agent-review.md`（`mode: subagent`、`permission: { edit: deny, task: deny }`）及 `~/.cursor/agents/agent-review.md`（`readonly: true`），且绝不覆盖已有本地文件或异源软链。*（Antigravity 通过 `link.sh` 仅软链技能目录；如需注册只读 `agents/agent-review.md`，请使用方式二原生插件安装。）*
+选中 `agent-review` 时，`link.sh` 会自动将对应宿主的只读审查子 Agent 软链到 `~/.claude/agents/agent-review.md`（禁用 `Write`/`Edit`/`NotebookEdit`）、`~/.codex/agents/agent-review.toml`（OS 级 `sandbox_mode = "read-only"`）、`~/.config/opencode/agents/agent-review.md`（`mode: subagent`、`permission: { edit: deny, task: deny }`）及 `~/.cursor/agents/agent-review.md`（`readonly: true`），绝不覆盖已有本地文件或异源软链，并在自动探测模式下自动跳过已安装完整原生插件的宿主（Claude Code / Antigravity）以防重复注册。*（未装原生插件时，Antigravity 通过 `link.sh` 仅软链技能目录并给出提示；如需注册只读 `agents/agent-review.md`，请使用方式二原生插件安装。）*
 
 ### 方式二：原生 Plugin 安装（Claude Code、Antigravity 与 Codex）
 

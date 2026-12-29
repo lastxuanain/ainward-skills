@@ -4,6 +4,39 @@ All notable suite-level milestones for **Ainward Skills** are documented in this
 
 Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.0.0`, while each individual skill under `skills/<name>/SKILL.md` continues to evolve its own `metadata.version` independently.
 
+## [1.3.2] - 2026-12-29
+
+Active Git-operation protection, snapshot-eligibility enforcement, dependency-tree `.env*` false-blocker fix, `prunable` target detection, `scripts/link.sh` anti-duplicate plugin coexistence, and expanded 14-case paired public golden evals (with ablation-fairness lint guards).
+
+### Skill Versions Included
+
+| Skill | Version | Highlights in `1.3.2` |
+|-------|---------|-----------------------|
+| `project-evolution` | `1.0.0` | Unchanged (paired `project-evolution-open-ended-audit` eval added) |
+| `plan-review` | `2.2.2` | Unchanged |
+| `work-report` | `2.2.1` | Unchanged |
+| `agent-review` | `2.5.3` | Stripped author rationale, safety assurances, and `"tests pass"` claims even when embedded inside user prompts; added paired `agent-review-clean-pass` and `agent-review-contract-non-goal` evals and fixed `arm: with-only` ablation fairness on `agent-review-anti-bypass-regression` |
+| `code-sync` | `3.2.2` | Guarded active Git operations/locks (`MERGE_HEAD`, rebase, cherry-pick, revert, sequencer, bisect, `HEAD.lock`, `index.lock`, `next-index-*.lock`) across `sense`/`prepare`/`snapshot`/`finish`, permanently disqualified `can_finish: false` snapshots (`snapshot_not_finishable`), emitted structured `agent_guidance`, detected `prunable` target worktrees upfront (`target_prunable_worktree`), scoped collapsed-dir `.env*` probing to non-dependency cache dirs (`dist/`, `build/`, `target/`) so third-party `node_modules/`/`.venv/` fixtures no longer false-block ports, and added paired `code-sync-clean-port` & `code-sync-diverged-target-gate` evals |
+| `repo-clean` | `3.2.4` | Protected active Git operations/locks and rebasing/bisecting branches across `scan` and `clean` TOCTOU checks, surfaced skipped `protected_locked_worktrees` / `protected_in_progress_worktrees` in scan reports, emitted structured `agent_guidance` on errors and halted stash drops, and matched `code-sync`'s scoped `.env*` probing so collapsed third-party `node_modules/`/`.venv/` fixtures never downgrade clean worktrees or trigger full dependency walks |
+| `frontend-craft` | `2.2.0` | Unchanged |
+
+### Added
+
+- **5 new public golden eval cases (9 → 14 cases under `evals/`) + ablation-fairness lint**:
+  - Added paired clean/positive and contract cases: `agent-review-clean-pass`, `agent-review-contract-non-goal`, `code-sync-clean-port`, `code-sync-diverged-target-gate`, and `project-evolution-open-ended-audit`.
+  - Fixed `evals/agent-review-anti-bypass-regression/graders/02-isolated-subagent.md` to declare `arm: with-only` and enforced `arm: with-only` for `Skill`/`Agent` `tool_used` and `tool_order` graders in `tests/test_skills_lint.py`.
+- **AST-identical shared safety helpers & concurrent Git-op tests**:
+  - Verified exact AST parity across 12 shared safety helpers (`detect_in_progress_git_ops`, `detect_index_special_flags`, `is_collapsed_dependency_dir`, `build_collapsed_env_probe_pathspecs`, etc.) and constants between `code_sync.py` and `repo_clean.py` in `tests/test_cross_skill_safety.py`.
+
+### Fixed
+
+- **Third-party dependency `.env*` false blocker & traversal cliff (`code_sync.py` `v3.2.2`, `repo_clean.py` `v3.2.4`)**:
+  - Scoped collapsed-directory `.env*` probing (`git ls-files --others --ignored --exclude-standard`) strictly to skipped non-dependency project build/cache dirs (`dist/`, `build/`, `target/`, etc.) while excluding collapsed third-party dependency trees (`DEPENDENCY_CACHE_DIRS`: `node_modules`, `.venv`, `venv`, `Pods`, `.tox`, `.nox`, `.eggs`, `.gradle`, `DerivedData`). Eliminates false `can_finish: false` blockers and `🟡` downgrades caused by third-party package fixtures (e.g. `node_modules/dotenv/tests/.env.example`) while keeping `.env*` inside project `dist/`/`build/`/`target/` and non-collapsed tracked dirs (`ops/venv/.env.local`) protected.
+- **In-progress Git operations, `prunable` target detection & `snapshot_not_finishable` (`code_sync.py` `v3.2.2`, `repo_clean.py` `v3.2.4`)**:
+  - Blocked mutating operations when active merge/rebase/cherry-pick/revert/sequencer/bisect or `HEAD.lock`/`index.lock`/`next-index-*.lock` exist in either worktree, permanently rejected `can_finish: false` snapshots in `code_sync.py finish`, detected `prunable` worktrees holding `<target>` upfront in `code_sync.py sense`/`prepare` (`target_prunable_worktree`), and surfaced skipped locked/busy worktrees in `skills/repo-clean/SKILL.md`.
+- **`scripts/link.sh` plugin coexistence & Antigravity subagent guidance**:
+  - Added full `~/.gemini/config/plugins.json` (`entries` + `inherits`) detection, auto-skipped linking into Antigravity and Claude Code during auto-detection when a full native plugin is already installed (preventing silent duplicate registration while keeping `--targets <host>`, `--status`, and `--unlink` explicit), and emitted a clear `NOTE` when linking Antigravity without a native plugin that `agents/agent-review.md` requires `~/.gemini/config/plugins.json` or direct plugin clone.
+
 ## [1.3.1] - 2026-12-24
 
 Data-safety, recovery-fidelity, and reviewer context-isolation hardening across `code-sync`, `repo-clean`, and `agent-review`—tightening ignored-file cache skipping to strict Git-collapsed pure cache directories, blocking untracked Git-ignored paths in `code-sync --files`, upgrading stash recovery receipts to `git stash apply --index` with CI replay verification, adding live green-basis TOCTOU re-verification for stashes and worktrees in `repo-clean`, enforcing no-history subagent dispatch across hosts (including Codex `fork_turns: "none"` / `fork_context: false`), and shipping a 9th public golden eval (`evals/agent-review-context-isolation`).

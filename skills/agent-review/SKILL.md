@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.5.2"
+  version: "2.5.3"
 ---
 
 # Agent Review (全链路独立代码审查)

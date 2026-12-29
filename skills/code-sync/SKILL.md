@@ -9,7 +9,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.1"
+  version: "3.2.2"
 ---
 
 # Code Sync (语义化代码同步与跨分支移植)
@@ -96,10 +96,12 @@ and verification.
 ### Step 2: Target Snapshot Audit & Conflict Routing
 
 1. Read `target` from `sense`:
-   - `alignment == "diverged"` or `decision_reason == "target_git_op_in_progress"`
+   - `alignment == "diverged"` or `decision_reason` in
+     (`"target_git_op_in_progress"`, `"target_prunable_worktree"`)
      (`needs_decision: true`): flag for the decision gate below (never guess
-     between local vs. remote, and never land into a worktree with an active
-     merge/rebase/cherry-pick/bisect or lock).
+     between local vs. remote, never land into a worktree with an active
+     merge/rebase/cherry-pick/bisect or lock, and ask to clear a stale prunable
+     worktree registration before retrying).
    - `planned_temp_worktree_exists` when `mounted_worktree` is `null`, or
      `mounted_is_sync_worktree` is `true`: flag the existing sibling sync
      directory for the user instead of clobbering it (ask whether to reuse a

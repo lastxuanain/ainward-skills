@@ -57,9 +57,10 @@ class LinkScriptTestCase(unittest.TestCase):
         self.assertIn("[dry-run] LINK", dry.stdout)
         self.assertFalse((self.fake_home / ".claude" / "skills").exists())
 
-        # Real run links all skills into both detected targets
+        # Real run links all skills into both detected targets and notes Antigravity's skills-only subagent boundary
         first = self.run_link("--no-local")
         self.assertIn(f"linked={len(self.all_skills) * 2}", first.stdout)
+        self.assertIn("Antigravity link.sh syncs skills only", first.stdout)
         for skill in self.all_skills:
             c_link = self.fake_home / ".claude" / "skills" / skill
             a_link = self.fake_home / ".gemini" / "config" / "skills" / skill
@@ -233,8 +234,18 @@ class LinkScriptTestCase(unittest.TestCase):
         self.assertIn("NOTE    Claude Code plugin ainward-skills@* is also installed", st.stdout)
         self.assertIn("NOTE    Codex plugin ainward-skills@ainward-skills is also installed", st.stdout)
 
-        # Re-link agents and verify --unlink removes both skills and repo agents while preserving local files
-        self.run_link("--no-local")
+        # Auto-detect skips full-native-plugin hosts (Antigravity & Claude Code) to prevent duplicate links,
+        # while still syncing Codex (whose plugin bundles skills only) and Cursor; explicit --targets overrides.
+        auto_with_plugins = self.run_link("--no-local")
+        self.assertIn("SKIP    antigravity (full native plugin already installed", auto_with_plugins.stdout)
+        self.assertIn("SKIP    claude (full native plugin already installed", auto_with_plugins.stdout)
+        self.assertFalse(claude_ag.exists())
+        self.assertTrue(codex_ag.is_symlink())
+        self.assertTrue(cursor_ag.is_symlink())
+
+        # Explicit --targets still allows forcing symlinks if requested, and --unlink cleans both skills & agents
+        self.run_link("--no-local", "--targets", "antigravity,claude,codex,opencode,cursor")
+        self.assertTrue(claude_ag.is_symlink())
         un = self.run_link("--no-local", "--unlink")
         self.assertIn("UNLINK  agent:agent-review.md", un.stdout)
         self.assertIn("UNLINK  agent:agent-review.toml", un.stdout)
