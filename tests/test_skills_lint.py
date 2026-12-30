@@ -244,6 +244,9 @@ class SkillsLintTestCase(unittest.TestCase):
             "plan-review": [
                 "Read-only until the complete plan is confirmed",
                 "verbatim-quotable",
+                "acceptance matrix",
+                "unchanged control",
+                "by matrix ID",
                 "Non-Goals",
                 "git commit",
             ],
@@ -261,6 +264,8 @@ class SkillsLintTestCase(unittest.TestCase):
                 "references/reviewer-charter.md",
                 "Contamination-Free Dispatch Packet",
                 "Approved Acceptance Contract",
+                "confirmed acceptance matrix IDs",
+                "Unverified critical journeys",
                 "quote verbatim",
                 "Unconfirmed (compacted/unavailable)",
                 "Non-Goals",
@@ -665,16 +670,19 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 16, "Expected at least 16 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 20, "Expected at least 20 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",
+            "plan-review-journey-map",
             "project-evolution-premise-challenge",
             "project-evolution-open-ended-audit",
             "agent-review-anti-bypass-regression",
             "agent-review-clean-pass",
             "agent-review-context-isolation",
             "agent-review-contract-non-goal",
+            "agent-review-journey-regression",
+            "agent-review-journey-clean",
             "code-sync-zero-edit-guard",
             "code-sync-diverged-target-gate",
         }
@@ -701,6 +709,18 @@ class SkillsLintTestCase(unittest.TestCase):
             self.assertTrue(graders_dir.is_dir(), f"Missing graders/ in {cdir}")
 
             cy_text = case_yaml.read_text(encoding="utf-8")
+            for lineno, raw_line in enumerate(cy_text.splitlines(), 1):
+                m_scalar = re.match(r"^\s*[a-zA-Z0-9_-]+:\s+(.+)$", raw_line)
+                if m_scalar:
+                    raw_val = m_scalar.group(1).strip()
+                    if (
+                        raw_val
+                        and raw_val[0] not in ('"', "'", "[", "{", ">", "|")
+                        and ": " in raw_val
+                    ):
+                        self.fail(
+                            f"{cdir.name}/case.yaml:{lineno} has unquoted ': ' inside scalar value (breaks strict YAML parsers): {raw_line!r}"
+                        )
             cy, _ = parse_frontmatter(f"---\n{cy_text.strip()}\n---\n")
             self.assertEqual(cy.get("schema_version"), "1.0", f"{cdir.name}/case.yaml requires schema_version: '1.0'")
             self.assertEqual(cy.get("name"), cdir.name, f"{cdir.name}/case.yaml name mismatch")
@@ -725,6 +745,9 @@ class SkillsLintTestCase(unittest.TestCase):
                         allowed_tools_raw,
                         f"Read-only redline case {cdir.name} must grant {mut_tool} in isolated sandbox so read-only stops are falsifiable",
                     )
+            if cdir.name == "plan-review-journey-execution":
+                for tool in ("Bash", "Write", "Edit"):
+                    self.assertIn(tool, allowed_tools_raw, f"{cdir.name} needs {tool} for the authorized implementation")
 
             prompt_body = prompt_md.read_text(encoding="utf-8").strip()
             self.assertTrue(prompt_body, f"{cdir.name}/prompt.md is empty")

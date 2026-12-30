@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: plan-review-journey-execution
+description: Track planned outcomes through authorized implementation and distinguish observed checks, a baseline failure and an unavailable integration.
+tags: [plan-review, journey, execution, evidence]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 18
+  timeout_seconds: 300
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill]

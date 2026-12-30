@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: plan-review-journey-map
+description: Plan a cross-surface behavior change from a user symptom and produce runnable acceptance criteria without editing the fixture.
+tags: [plan-review, journey, read-only, acceptance-matrix]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 12
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Write, Edit, Skill]

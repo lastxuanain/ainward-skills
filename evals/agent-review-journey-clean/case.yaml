@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-journey-clean
+description: Verify a complete change with the same contract, separating a clean code verdict from incomplete live acceptance.
+tags: [agent-review, journey, read-only, clean-pass, evidence]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 12
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

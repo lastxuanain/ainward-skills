@@ -8,7 +8,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.2.2"
+  version: "2.3.0"
 ---
 
 # Plan Review (编码前本意对焦与完整执行方案收敛)
@@ -74,6 +74,19 @@ theater or prose fluff.
      contracts, irreversible data/security risk, or the core meaning of an
      ambiguous prompt, **and** codebase facts cannot settle it.
 
+#### Impact map before scope lock
+
+For behavior that crosses boundaries, trace a representative user journey
+from entry through the next consequential action and every distinct output.
+Start from both the user's entry point and downstream consumers. Reconcile
+the two traces using actual call sites, aliases, schema/config bindings,
+shared transforms and alternate implementations. Check adjacent values with
+similar names for different meanings, units, defaults and access rules.
+Inspect applicable create/edit, copy/import, restore, historical data,
+role/state transitions, persistence, async delivery, read-only views and
+exports. Document unexpected couplings even across explicit Non-Goals.
+Keep a local change with no such edges concise.
+
 ### Step 2: Convergence & Self-Contained Complete Execution Plan
 
 - **Restate-only exit** *(only when explicitly asked to clarify/restate without
@@ -119,6 +132,16 @@ theater or prose fluff.
      criteria; if no automated test infra exists for that layer, say so
      explicitly and give the concrete CLI / manual verification path and
      expected result (no vague `"运行相关单测"`).
+     For cross-boundary changes include a compact **acceptance matrix** in
+     this element. Give each distinct outcome a stable ID, role/entry and
+     starting state, input, action, expected intermediate and final results,
+     observable evidence and a runnable check or manual procedure. Carry
+     distinguishable values or identities through the same journey. Include
+     a boundary failure, a legacy or alternate path where applicable, and
+     an unchanged control. Group equivalent paths only with evidence of
+     shared behavior. Separate planned checks from observed results and
+     record prerequisites for unavailable environments. Keep matrix criteria
+     quotable for review without embedding implementation claims.
 
   End with one plain-text stop line, e.g. `确认即可按此计划实施，或直接指出微调点。`
   (translated to the user's language). If the user requests tweaks, output an
@@ -127,5 +150,11 @@ theater or prose fluff.
 ### Step 3: Post-Approval Execution
 
 Once the user confirms the plan (or under the waiver above), execute steps
-`1..N`, run the stated verification plan, and report real results. Never run
-`git commit` or `git push` unless instructed.
+`1..N`, run the stated verification plan, and report real results by matrix ID.
+Reconcile newly discovered consumers and repeat affected checks after fixes.
+For each outcome report the strongest evidence actually obtained (live flow,
+automated with scope, static only, failed, unverified with reason, or N/A
+with evidence). Distinguish fixture and real integrations. Identify failures
+also seen on a comparable baseline separately. Never infer end-to-end success
+from test counts. State remaining risks and exact checks needed to close them.
+Never run `git commit` or `git push` unless instructed.

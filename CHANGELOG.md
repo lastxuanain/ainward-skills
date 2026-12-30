@@ -6,16 +6,19 @@ Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.
 
 ## [Unreleased]
 
-Design-Engineer overhaul of `frontend-craft` (`v3.1.0`) focused sharply on UI visual & interaction generation with lazy-loaded `references/design-craft-playbook.md`, concrete **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** rules, and two new public golden evals (`evals/frontend-craft-dialog-hierarchy-craft` and `evals/frontend-craft-legacy-dialog-modernization`).
+Cross-boundary acceptance upgrades for `plan-review` (`v2.3.0`) and `agent-review` (`v2.6.0`) with four new paired `journey` public golden evals (20 total), alongside the Design-Engineer overhaul of `frontend-craft` (`v3.1.0`) focused sharply on UI visual & interaction generation with lazy-loaded `references/design-craft-playbook.md`, concrete **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** rules, and two new UI public golden evals (`evals/frontend-craft-dialog-hierarchy-craft` and `evals/frontend-craft-legacy-dialog-modernization`).
 
 ### Skill Versions Updated
 
 | Skill | Version | Highlights |
 |-------|---------|------------|
+| `plan-review` | `2.3.0` | Map journeys to observable criteria and report execution evidence per scenario. |
+| `agent-review` | `2.6.0` | Independently inspect downstream paths and distinguish code verdicts from business acceptance. |
 | `frontend-craft` | `3.1.0` | Refocused 80%+ on UI visual & interaction craft with lazy-loaded `references/design-craft-playbook.md` (stripped pure-engineering & Google Web-API lectures); added **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** so existing-repo/B2B UI polish and previews actively modernize dated AntD/Element/MUI chrome (frosted subtle scrim, `1px` hairline ring, concentric radii, recessed input + tonal footer, aligned semantic icon badge or clean icon-less header, `resize: none` + `placeholder` + `tabular-nums` counter, optional quick-fill reason chips, unified CJK punctuation `？`, disabled/subdued CTA on empty required inputs, and zero AntD 2-char spaced `取 消` buttons) rather than shipping timid copy/color tweaks; set youthful expressive commercial visual default, risk-graded confirmation ladder (`Undo Toast` → anchored `Popover`/morph → consequence-clear `Dialog` → `100dvh` `Drawer`), crisp action-verb microcopy, `prefers-reduced-motion`-safe spring trigger micro-interactions, existing-repo zero-unapproved-install stack discipline (`React + Base UI/shadcn/ui + Motion` for greenfield; `Remotion` video-only), capability-adaptive commercial research & live desktop/mobile browser QA (honest `Not verified` when unavailable), and concise Design Decision Logs while preserving 5-state async UX, CJK IME safety, and 1-line surgical tweak restraint |
 
 ### Added
 
+- Four public [cross-boundary acceptance cases](evals/README.md#cross-boundary-acceptance) for `plan-review` and `agent-review` bring the suite to 20. They cover read-only planning, evidence after authorized edits, and paired incomplete and correct implementations of a timeline change. Offline tests check the shared baseline, hidden failure modes and unchanged controls.
 - **Lazy-loaded Design Craft Playbook (`skills/frontend-craft/references/design-craft-playbook.md`)**:
   - Concrete tables for 3-tier visual emphasis, **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** (including the Anti-Legacy-UI-Kit Smell Table), risk-graded secondary dialogs, bilingual commercial microcopy rewrites, youthful trigger micro-interaction recipes, commercial reference sites, and desktop/mobile QA + Design Decision Log templates—skipped on localized tweaks.
 - **15th & 16th public golden evals (`evals/frontend-craft-dialog-hierarchy-craft/` & `evals/frontend-craft-legacy-dialog-modernization/`)**:

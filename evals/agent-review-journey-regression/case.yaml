@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-journey-regression
+description: Find missed consumers and input regressions behind passing tests and report evidence against the approved acceptance IDs.
+tags: [agent-review, journey, read-only, regression, evidence]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 12
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

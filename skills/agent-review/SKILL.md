@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.5.3"
+  version: "2.6.0"
 ---
 
 # Agent Review (全链路独立代码审查)
@@ -138,6 +138,9 @@ implementation steps, summary, rationale, excuses, or "tests pass" claims**:
      were compacted or a field cannot be recovered verbatim, mark it
      `Unconfirmed (compacted/unavailable)` rather than reconstructing it from
      memory.
+   - Include confirmed acceptance matrix IDs and expected outcomes verbatim
+     as criteria. Exclude execution statuses, findings and author assurances.
+     Preserve an explicit request for detailed coverage in the review scope.
    - Otherwise: quote verbatim **only** the user's objective goal, constraints,
      and review scope (`None provided` if unavailable)—strip any author
      rationale, safety assurances, or "tests pass" claims even when embedded
@@ -147,7 +150,10 @@ implementation steps, summary, rationale, excuses, or "tests pass" claims**:
 ### 3. Relay Intact & Conditional `P0`/`P1` Fix Gate
 
 - Relay verdicts, `P0`/`P1`/`P2` severities, `[推测]` tags, and `Not verified`
-  blind spots intact, without softening or adding findings.
+  blind spots intact, without softening or adding findings. Relay the
+  evidence matrix when supplied. Keep the code verdict distinct from
+  business acceptance. Unverified critical journeys remain open even on Pass.
+  Recheck affected scenarios and unchanged controls after approved fixes.
 - If `Pass` or `P2`-only (zero `P0`/`P1`): stop cleanly with no question card.
 - If `P0` or `P1` blockers exist: open one `ask_question` card below the
   report:

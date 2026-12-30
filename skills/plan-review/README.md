@@ -4,6 +4,8 @@ English | [简体中文](README.zh-CN.md)
 
 > **Proposal-first, self-contained** pre-code alignment: inspects source modules, 3D callers, schemas, and real build/test scripts read-only first, plays back the **root problem and goal in 2–3 plain sentences** (penetrating XY drift and locking `Non-Goals`), and **converges in 1 turn by default** (`2` turns max on genuine forks) on a **complete 4-element execution blueprint** in chat—staying 100% read-only until explicitly confirmed.
 
+Trace distinct user journeys and downstream outputs before scoping. For cross-boundary work, plan observable acceptance checks and report actual evidence by scenario.
+
 ## The Problem
 
 - **False alignment & XY drift**: Agents parrot surface prompts back to you or implement prescribed mechanism `Y` while missing root problem `X` and scope boundaries;

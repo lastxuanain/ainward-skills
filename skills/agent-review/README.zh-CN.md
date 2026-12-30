@@ -2,7 +2,9 @@
 
 [English](README.md) | 简体中文
 
-> 基于**独立只读子 Agent** 的全链路代码与三维调用图回归审查工作流（`v2.5.3`）：剥离写代码会话的确认偏见，沿上游调用方、下游副作用与横向公共复用排查「修 A 坏 B」与疑似漏改文件；无问题 **最多 3 行极简收工**，发现 `P0/P1` 阻断项带可点击 `[file.ts](file:///...#L...)` 证据直指要害并提供一键修复闭环。内置由 [`references/reviewer-charter.md`](references/reviewer-charter.md) 单源同步的五宿主只读子 Agent 适配器：Antigravity（[`../../agents/agent-review.md`](../../agents/agent-review.md)）、Claude Code（[`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)）、Codex（[`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml)，OS 级 `read-only` 沙箱）、OpenCode（[`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)）与 Cursor（[`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md)，`readonly: true`）。
+> 基于**独立只读子 Agent** 的全链路代码与三维调用图回归审查工作流（`v2.6.0`）：剥离写代码会话的确认偏见，沿上游调用方、下游副作用与横向公共复用排查「修 A 坏 B」与疑似漏改文件；无问题 **最多 3 行极简收工**，发现 `P0/P1` 阻断项带可点击 `[file.ts](file:///...#L...)` 证据直指要害并提供一键修复闭环。内置由 [`references/reviewer-charter.md`](references/reviewer-charter.md) 单源同步的五宿主只读子 Agent 适配器：Antigravity（[`../../agents/agent-review.md`](../../agents/agent-review.md)）、Claude Code（[`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)）、Codex（[`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml)，OS 级 `read-only` 沙箱）、OpenCode（[`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)）与 Cursor（[`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md)，`readonly: true`）。
+
+分别检查代码契约、用户操作和相邻功能回归。明确要求全链路验收时，即使代码审查通过也要列出各场景的证据与盲区。
 
 ## 解决什么问题
 

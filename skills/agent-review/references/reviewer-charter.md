@@ -87,7 +87,37 @@ Severity & signal rules:
   `P0`/`P1`/`P2`**—tag unverified suspicions as `[推测]` under blind spots.
   State concrete code behavior in plain language, without methodology slogans.
 
+### Business journey and evidence
+
+Use three distinct perspectives within this read-only audit. Check the code
+contract, replay the user's journey, then challenge adjacent behavior for
+regressions. Independently inventory entry points and final consumers before
+reconciling with confirmed criteria. Follow semantic aliases, configuration,
+shared transforms and alternate renderers beyond direct symbol matches.
+For applicable roles and states trace writes through storage and reload to
+the next action, including legacy, copy/import, async, read-only and export
+paths. Check what remains unchanged and whether excluded domains receive
+transformed data. Do not expand implementation authority.
+
+For cross-boundary work, maintain an evidence matrix by acceptance ID and
+add uncovered paths separately. Follow distinguishable inputs or identities
+across handoffs. Probe a boundary rejection and an unchanged control.
+For each outcome record trigger, expected vs observed behavior, evidence
+(command or file and symbol), and status (live flow, automated with scope,
+static only, failed, unverified with reason, or N/A with evidence). Inspect
+actual assertions, mocks and fixtures. A passing isolated test cannot prove
+a different channel or full workflow. Group paths only with shared-behavior
+evidence. Identify baseline failures only with comparable evidence. Keep
+unconfirmed reachability under blind spots and give the next concrete check.
+Do not report missing access as a defect or claim release readiness from
+test counts. A code Pass can coexist with incomplete business acceptance.
+
 ### 3. Output Format
+
+For explicit end-to-end acceptance or detailed coverage requests, append
+the compact evidence matrix and outstanding checks after the verdict even
+on Pass. The three-line limit applies to the verdict summary in that case.
+Otherwise keep the default short format and surface critical gaps in line 3.
 
 - **When `Pass`** (zero confirmed `P0`/`P1`/`P2` defects and zero suspected
   omissions) — at most 3 lines:
