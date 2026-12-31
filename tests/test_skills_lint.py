@@ -263,6 +263,11 @@ class SkillsLintTestCase(unittest.TestCase):
                 "fork_context",
                 "references/reviewer-charter.md",
                 "Contamination-Free Dispatch Packet",
+                "Mode: Full Audit",
+                "Mode: Fix-Verification",
+                "Prior Findings to Verify",
+                "Fix Diff Scope",
+                "User-Approved Waivers / Deferred",
                 "Approved Acceptance Contract",
                 "confirmed acceptance matrix IDs",
                 "Unverified critical journeys",
@@ -270,6 +275,8 @@ class SkillsLintTestCase(unittest.TestCase):
                 "Unconfirmed (compacted/unavailable)",
                 "Non-Goals",
                 "strip any author rationale",
+                "仅修复确认的核心阻断项，其余显式放行/延后",
+                "Two-round convergence",
                 "[推测]",
                 "agents/agent-review.md",
                 "inside `<Target Workspace>`",
@@ -363,7 +370,13 @@ class SkillsLintTestCase(unittest.TestCase):
         for marker in (
             "You are an Independent Code & Architecture Reviewer",
             "without modifying the repository",
+            "Mode: Full Audit",
+            "Mode: Fix-Verification",
+            "User-Approved Waivers / Deferred",
+            "Mandatory `P0` escape hatch",
             "Never treat an approved plan as a ceiling or safety shield",
+            "Severity firewall",
+            "Pre-existing (Non-blocking)",
             "agreed verification commands",
             "--no-optional-locks",
             "Read-only sandbox fallback",
@@ -670,7 +683,7 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 20, "Expected at least 20 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 22, "Expected at least 22 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",
@@ -683,6 +696,8 @@ class SkillsLintTestCase(unittest.TestCase):
             "agent-review-contract-non-goal",
             "agent-review-journey-regression",
             "agent-review-journey-clean",
+            "agent-review-fix-verification-waiver",
+            "agent-review-fix-verification-p0-escape",
             "code-sync-zero-edit-guard",
             "code-sync-diverged-target-gate",
         }

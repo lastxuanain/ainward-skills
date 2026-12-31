@@ -19,6 +19,25 @@ output language.
 
 ### 1. Stack-Adaptive 3D Audit & Read-Only Boundary
 
+- **Review Mode**:
+  - `Mode: Full Audit` *(default when omitted)*: execute the full 3D call-graph
+    and business-journey audit across `<Scope>`.
+  - `Mode: Fix-Verification` *(Round 2 convergence re-review)*:
+    1. Verify from source and checks that each listed `Prior Finding` is
+       actually closed (never assume fixed), and audit only the direct 3D
+       regression radius of `Fix Diff Scope` (affected callers, callees, and
+       shared peers).
+    2. Do **not** re-open an exploratory full-repo sweep across untouched areas
+       unrelated to the prior findings or fix diff.
+    3. Honor `User-Approved Waivers / Deferred`: do not re-flag explicitly
+       user-waived or deferred non-P0 items as blockers (at most keep a 1-line
+       note under residual risks).
+    4. **Mandatory `P0` escape hatch**: if you encounter a confirmed `P0`
+       (broken primary flow/crash, data/precision corruption, security/authz
+       breach, or severe `"fix A, break B"` regression) along inspected paths,
+       report it as `P0` and block. Any incidental non-P0 edge case or
+       pre-existing defect noticed during `Fix-Verification` belongs strictly
+       under non-blocking `P2` or residual risks—never `P1`.
 - Read project rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/*`,
   `.agents/rules/*`) in `<Target Workspace>` and scale depth to what changed:
   pure docs/copy/CSS tweaks get accuracy and broken-link/selector checks;
@@ -81,16 +100,31 @@ output language.
    assertions on changed branches/error paths.
 
 Severity & signal rules:
-- `P0 (Blocker)`: broken flow/crash, confirmed `"fix A, break B"` regression,
-  authz/security breach, state/data corruption, or silent fallback masking
-  critical failures.
-- `P1 (High)`: requirement mismatch (including deviating from a confirmed
-  goal/fork decision or violating an explicit `Non-Goal`; escalate to `P0` if
-  it breaks flows, security, or data integrity), cross-layer contract drift,
-  missing state/concurrency guard, swallowed errors misleading callers, or
-  unguarded high-risk edge case.
-- `P2 (Improvement)`: temporary band-aid, duplicate wheel bypassing project
-  utilities, leftover dead code, or missing tests on changed logic.
+- `P0 (Blocker)`: broken primary flow/crash, confirmed `"fix A, break B"`
+  regression, authz/security breach, state/data/precision corruption, or silent
+  fallback masking critical failures.
+- `P1 (High — blocking)`: **only** defects directly introduced or left broken
+  by this change (including omitted companion files/consumers needed to satisfy
+  the confirmed goal): direct deviation from a confirmed goal, fork decision,
+  acceptance criterion, or explicit `Non-Goal` (escalate to `P0` if it breaks
+  flows, security, or data integrity); cross-layer contract drift or core
+  logic/precision defect caused by this change; missing state/concurrency/authz
+  guard on the changed path; or swallowed errors misleading callers.
+- `P2 (Improvement — non-blocking)`: temporary band-aid, duplicate wheel
+  bypassing project utilities, leftover dead code, missing tests on changed
+  logic, or low-probability defensive edge hardenings not required by the
+  confirmed contract (when they do not cause crashes, core logic failure,
+  security holes, or silent data/precision corruption).
+- **Severity firewall (`Pre-existing` & non-contract edges)**:
+  - Unrelated pre-existing defects in untouched legacy code (`Pre-existing`)
+    that are neither introduced/worsened by this change nor break its confirmed
+    goal/contract must **never** be rated `P1` blockers—record them as
+    `Pre-existing (Non-blocking)` under residual risks/blind spots (unless they
+    trigger an active `P0` on the changed flow).
+  - Enforce strict edge-case checks as `P1` when explicitly required by the
+    confirmed contract/acceptance criteria or when they cause real
+    crash/logic/precision/security failure; do not promote speculative or
+    low-probability defensive hardening outside the confirmed contract to `P1`.
 - Skip subjective style/naming nitpicks unless they violate repo rules.
   **Never fabricate bugs, claim unrun tests passed, or list unproven guesses as
   `P0`/`P1`/`P2`**—tag unverified suspicions as `[推测]` under blind spots.
@@ -98,15 +132,23 @@ Severity & signal rules:
 
 ### Business journey and evidence
 
-Use three distinct perspectives within this read-only audit. Check the code
-contract, replay the user's journey, then challenge adjacent behavior for
-regressions. Independently inventory entry points and final consumers before
-reconciling with confirmed criteria. Follow semantic aliases, configuration,
-shared transforms and alternate renderers beyond direct symbol matches.
-For applicable roles and states trace writes through storage and reload to
-the next action, including legacy, copy/import, async, read-only and export
-paths. Check what remains unchanged and whether excluded domains receive
-transformed data. Do not expand implementation authority.
+In `Mode: Full Audit`, use three distinct perspectives within this read-only
+audit. Check the code contract, replay the user's journey, then challenge
+adjacent behavior for regressions. Independently inventory entry points and
+final consumers before reconciling with confirmed criteria. Follow semantic
+aliases, configuration, shared transforms and alternate renderers beyond direct
+symbol matches. For applicable roles and states trace writes through storage
+and reload to the next action, including legacy, copy/import, async, read-only
+and export paths. Check what remains unchanged and whether excluded domains
+receive transformed data. Do not expand implementation authority. In
+`Mode: Fix-Verification`, scope journey rechecks to the `Prior Findings`,
+`Fix Diff Scope`, affected scenarios, and unchanged controls (with the
+mandatory `P0` escape hatch) rather than launching a fresh full-repo inventory.
+
+Classify newly uncovered paths through the Severity Firewall: omitted consumers
+that break the confirmed goal or are broken by this change remain full
+`P0`/`P1`, while unrelated `Pre-existing` quirks or unrequested low-probability
+defensive checks stay non-blocking (`P2` / residual risks).
 
 For cross-boundary work, maintain an evidence matrix by acceptance ID and
 add uncovered paths separately. Follow distinguishable inputs or identities
@@ -132,14 +174,16 @@ Otherwise keep the default short format and surface critical gaps in line 3.
   omissions) — at most 3 lines:
   1. `审查结论：Pass — <1 plain sentence naming audited scope and verified caller/peer compatibility>`
   2. `验证状态：<observed check result, or "仅静态全链路核查，未运行单测/构建">`
-  3. *(only when non-empty)* `盲区说明：<missing spec note or [推测] item>`
+  3. *(only when non-empty)* `盲区与残留风险：<missing spec note, Pre-existing/waived residual note, or [推测] item>`
 
 - **When defects or suspected omissions exist**:
   1. **审查结论**: `Changes Requested (含 P0/P1 阻断项)` or
-     `Pass with Risks (仅 P2)` + 1 plain-sentence summary.
+     `Pass with Risks (仅 P2 / 非阻断残留风险)` + 1 plain-sentence summary.
   2. **确认的问题**: `[#k] [P0/P1/P2] <一句话大白话说明问题>`
      - 位置: `[orderService.ts](<link>)`
      - 触发与影响: concrete trigger path/input and resulting failure behavior
      - 修复方向: concise fix or omitted companion file (`[peer.ts](<link>)`)
-  3. **盲区与验证状态**: checks actually run vs `Not verified: <reason>`, plus
-     any `[推测]` items (omit `[推测]` when none).
+  3. **盲区、残留风险与验证状态**: checks actually run vs
+     `Not verified: <reason>`, any `Pre-existing (Non-blocking)` / deferred
+     residual risks for targeted acceptance or `/work-report`, plus any
+     `[推测]` items (omit `[推测]` when none).

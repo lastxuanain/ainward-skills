@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.6.0"
+  version: "2.7.0"
 ---
 
 # Agent Review (全链路独立代码审查)
@@ -112,12 +112,32 @@ unregistered/generic subagent or single-session review.
 ### 2. Contamination-Free Dispatch Packet
 
 Pass only objective facts to the subagent—**never the main agent's
-implementation steps, summary, rationale, excuses, or "tests pass" claims**:
+implementation steps, summary, rationale, excuses, `"fixed"` claims, or
+`"tests pass"` claims**:
 
-1. **Target Workspace**: exact repo/worktree path on disk (defaults to the
+1. **Review Mode**:
+   - **`Mode: Full Audit`** *(Round 1 default)*: full 3D call-graph and
+     business-journey audit across `<Scope>`.
+   - **`Mode: Fix-Verification`** *(Round 2 re-review after approved fixes)*:
+     targeted convergence re-review—pass **only** these objective inputs (still
+     stripping all author fix assurances, excuses, and test claims):
+     - **Prior Findings to Verify**: verbatim list of the prior round's
+       confirmed blocking findings to check for closure (as open targets, never
+       marked fixed);
+     - **Fix Diff Scope**: exact files/commits touched by the approved fix
+       (for verifying the fix and its direct 3D regression radius without
+       re-opening an exploratory full-repo sweep over untouched areas);
+     - **User-Approved Waivers / Deferred**: verbatim list of any non-P0
+       findings or out-of-scope edge cases the user explicitly waived or
+       deferred (`None` if none). Only explicit user-authored decisions
+       qualify—never promote author excuses or unconfirmed shortcuts into
+       waivers.
+2. **Target Workspace**: exact repo/worktree path on disk (defaults to the
    current workspace; all file reads and `git -C <Target Workspace>` run
    against it).
-2. **Scope**:
+3. **Scope**:
+   - In `Mode: Fix-Verification`: anchor scope to `Fix Diff Scope` and
+     `Prior Findings to Verify` (plus directly affected callers/callees/peers);
    - Explicit scope: exact paths, commits, or branch ranges supplied by the
      user (verbatim);
    - Session-touched default: if files were created/edited/deleted earlier in
@@ -125,19 +145,19 @@ implementation steps, summary, rationale, excuses, or "tests pass" claims**:
      and their call/peer graph while ignoring unrelated parallel dirty files);
    - Workspace fallback: uncommitted `git status` / `git diff` (grouped
      cohesively to exclude unrelated parallel work; `git show HEAD` if clean).
-3. **Approved Acceptance Contract (or Verbatim User Goal) & Language**:
+4. **Approved Acceptance Contract (or Verbatim User Goal) & Language**:
    - If the user confirmed a plan or spec in this session (e.g. from
      `/plan-review`, host plan mode, or an external spec file):
      **quote verbatim** ONLY the user-confirmed acceptance contract—**Confirmed
      Goal**, **Settled Fork Decisions**, explicit **Non-Goals**, and **Agreed
      Verification Commands/Criteria** (as commands to verify, never as pass
-     claims; or the user-supplied spec file path). For any later overrides,
-     quote only explicit user-authored messages verbatim. **Never** paraphrase
-     or soften constraints, include implementation steps or author rationale, or
-     promote unconfirmed coding compromises into overrides. If earlier turns
-     were compacted or a field cannot be recovered verbatim, mark it
-     `Unconfirmed (compacted/unavailable)` rather than reconstructing it from
-     memory.
+     claims; or the user-supplied spec file path). For any later overrides or
+     waivers, quote only explicit user-authored messages verbatim. **Never**
+     paraphrase or soften constraints, include implementation steps or author
+     rationale, or promote unconfirmed coding compromises into overrides. If
+     earlier turns were compacted or a field cannot be recovered verbatim, mark
+     it `Unconfirmed (compacted/unavailable)` rather than reconstructing it
+     from memory.
    - Include confirmed acceptance matrix IDs and expected outcomes verbatim
      as criteria. Exclude execution statuses, findings and author assurances.
      Preserve an explicit request for detailed coverage in the review scope.
@@ -147,21 +167,40 @@ implementation steps, summary, rationale, excuses, or "tests pass" claims**:
      inside the user's prompt.
    - Always include the requested output language.
 
-### 3. Relay Intact & Conditional `P0`/`P1` Fix Gate
+### 3. Relay Intact, Convergence & Conditional `P0`/`P1` Fix Gate
 
-- Relay verdicts, `P0`/`P1`/`P2` severities, `[推测]` tags, and `Not verified`
-  blind spots intact, without softening or adding findings. Relay the
-  evidence matrix when supplied. Keep the code verdict distinct from
-  business acceptance. Unverified critical journeys remain open even on Pass.
-  Recheck affected scenarios and unchanged controls after approved fixes.
-- If `Pass` or `P2`-only (zero `P0`/`P1`): stop cleanly with no question card.
-- If `P0` or `P1` blockers exist: open one `ask_question` card below the
+- Relay verdicts, `P0`/`P1`/`P2` severities, `Pre-existing` / residual-risk
+  notes, `[推测]` tags, and `Not verified` blind spots intact, without
+  softening or adding findings. Relay the evidence matrix when supplied. Keep
+  the code verdict distinct from business acceptance. Unverified critical
+  journeys remain open even on Pass. Recheck affected scenarios and unchanged
+  controls after approved fixes.
+- If `Pass`, `P2`-only, or `Pre-existing`/residual-risk only (zero active
+  `P0`/`P1` blockers): stop cleanly with no question card.
+- If active `P0` or `P1` blockers exist: open one `ask_question` card below the
   report:
   - `(Recommended) 一键修复全部 P0/P1 问题并验证`
+  - *(Include when multiple blockers exist or non-blocking triage applies)*
+    `仅修复确认的核心阻断项，其余显式放行/延后`
   - `连同 P2 建议一并修复`
   - `暂不改代码，我自行处理`
-- When fixing: apply targeted edits inside `<Target Workspace>` in the main
-  session (never `<cwd>` when auditing an external or sibling worktree) and run
-  fast local checks there; re-dispatch `agent-review` only for multi-file or
-  architectural fixes (localized fixes verified by targeted checks need no new
-  subagent).
+  - When the user chooses selective fixes or explicitly waives/defers specific
+    non-P0 items, record the user's verbatim decisions as
+    `User-Approved Waivers / Deferred` for any Round 2 `Fix-Verification`
+    dispatch and downstream handoff.
+- **Two-round convergence & handoff exit**:
+  - Apply approved targeted edits inside `<Target Workspace>` in the main
+    session (never `<cwd>` when auditing an external or sibling worktree) and
+    run fast local checks there.
+  - Localized fixes verified by targeted checks need no new subagent. For
+    multi-file or architectural fixes after Round 1, dispatch **at most one**
+    Round 2 subagent in `Mode: Fix-Verification` (with `Prior Findings to
+    Verify`, `Fix Diff Scope`, and verbatim `User-Approved Waivers /
+    Deferred`).
+  - Once Round 2 confirms the targeted blockers are closed with zero new `P0`
+    blockers, **stop re-dispatching full independent reviews** by default: hand
+    off remaining unverified live/manual checks or `User-Approved Waivers /
+    Deferred` items to targeted acceptance verification and `/work-report`
+    (`⚠️ 取舍与假设` / `Not verified`). Re-open independent review beyond Round
+    2 only if a new confirmed `P0` surfaces or the user explicitly requests
+    another round.

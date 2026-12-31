@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-fix-verification-p0-escape
+description: "Paired counterpart to agent-review-fix-verification-waiver: verifies Round 2 Mode: Fix-Verification still honors User-Approved Waivers / Deferred and ignores unrelated Pre-existing quirks while its mandatory P0 escape hatch catches a P0 caller regression introduced in src/checkout.py."
+tags: [agent-review, convergence, fix-verification, waiver, regression, read-only]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 10
+  timeout_seconds: 240
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]
