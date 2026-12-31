@@ -1277,9 +1277,11 @@ class CodeSyncTestCase(unittest.TestCase):
 
         prep_err = run_cli("prepare", "--repo", str(self.repo), "--target", "main", expect_rc=1)
         self.assertEqual(prep_err["error_code"], "target_prunable_worktree")
-        self.assertIn("agent_guidance", prep_err)
-        self.assertIn("git worktree remove", prep_err["agent_guidance"])
-        self.assertNotIn("git worktree prune", prep_err["error"])
+        for guidance in (target["agent_guidance"], prep_err["error"], prep_err["agent_guidance"]):
+            self.assertIn("git worktree repair", guidance)
+            self.assertIn("/repo-clean", guidance)
+            self.assertNotIn("git worktree remove", guidance)
+            self.assertNotIn("git worktree prune", guidance)
 
         # After targeted removal of the stale prunable registration, sense & prepare succeed cleanly.
         git(self.repo, "worktree", "remove", str(stale_wt))

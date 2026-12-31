@@ -692,6 +692,155 @@ class RepoCleanTestCase(unittest.TestCase):
         self.assertEqual(real["summary"]["cleaned"], 1)
         self.assertNotIn("wt-prunable", git(self.repo, "worktree", "list").stdout)
 
+    def test_detached_head_requires_surviving_reference_even_when_directory_missing(self) -> None:
+        wt = self.tmp_root / "detached"
+        git(self.repo, "worktree", "add", "--detach", str(wt), "main")
+        oid = commit_file(wt, "only.txt", "valuable\n", "unpublished")
+        admin = pathlib.Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        backdate_worktree_admin(wt)
+
+        for missing in (False, True):
+            with self.subTest(missing=missing):
+                if missing:
+                    wt.rename(self.tmp_root / "moved")
+                scan = self.scan(scope="git")
+                item = self.find_item(scan, "worktree", wt.name)
+                self.assertEqual(item["zone"], "yellow")
+                self.assertIn("unreferenced_head", item["details"]["remove_blockers"])
+                self.assertEqual(item["preview"]["head_sha"], oid)
+                result = self.clean(scan["snapshot_path"], [item["id"]])
+                self.assertIn("unreferenced_head", result["skipped"][0]["reason"])
+                self.assertTrue(admin.is_dir())
+                self.assertEqual(git(admin, "show", "HEAD:only.txt").stdout, "valuable\n")
+
+        # Losing the last tag changes safety without changing HEAD or the index.
+        git(self.repo, "tag", "saved", oid)
+        safe = self.scan(scope="git")
+        item = self.find_item(safe, "worktree", wt.name)
+        self.assertEqual(item["zone"], "green")
+        git(self.repo, "tag", "-d", "saved")
+        result = self.clean(safe["snapshot_path"], [item["id"]])
+        self.assertIn("unreferenced_head", result["skipped"][0]["reason"])
+        self.assertTrue(admin.is_dir())
+
+        # A branch scheduled for deletion in the same batch cannot protect the commit.
+        git(self.repo, "branch", "save/pending", oid)
+        batch = self.scan(scope="git")
+        worktree = self.find_item(batch, "worktree", wt.name)
+        branch = self.find_item(batch, "branch", "save/pending")
+        self.assertEqual(worktree["zone"], "green")
+        result = self.clean(batch["snapshot_path"], [worktree["id"], branch["id"]], dry_run=True)
+        self.assertIn("unreferenced_head", result["skipped"][0]["reason"])
+
+        git(self.repo, "tag", "saved", oid)
+        git(self.repo, "update-ref", "-d", "refs/heads/save/pending", oid)
+        fresh = self.scan(scope="git")
+        result = self.clean(fresh["snapshot_path"], [self.find_item(fresh, "worktree", wt.name)["id"]])
+        self.assertEqual(result["cleaned"][0]["action"], "pruned")
+        self.assertEqual(git(self.repo, "show", "saved:only.txt").stdout, "valuable\n")
+
+    def test_prunable_rechecks_index_locks_and_admin_identity_before_removal(self) -> None:
+        # Match the gitdir back-pointers even when all the checkouts have the same basename.
+        for change in ("staged", "lock", "hot", "corrupt", "missing", "head", "legacy", "replaced"):
+            with self.subTest(change=change):
+                parent = self.tmp_root / change
+                parent.mkdir()
+                wt, moved = parent / "shared", parent / "moved"
+                git(self.repo, "worktree", "add", "--detach", str(wt), "main")
+                admin = pathlib.Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+                backdate_worktree_admin(wt)
+                wt.rename(moved)
+                scan = self.scan(scope="git")
+                item = next(i for i in scan["items"] if i["path"] == str(wt))
+                self.assertEqual(item["zone"], "green")
+                index = admin / "index"
+                if change == "staged":
+                    moved.rename(wt)
+                    (wt / "app.py").write_text("staged only\n", encoding="utf-8")
+                    git(wt, "add", "app.py")
+                    backdate_worktree_admin(wt)
+                    wt.rename(moved)
+                elif change == "lock":
+                    (admin / "index.lock").write_bytes(b"busy")
+                elif change == "hot":
+                    index.touch()
+                elif change == "corrupt":
+                    index.write_bytes(b"incomplete")
+                    backdate_path(index)
+                elif change == "missing":
+                    index.rename(parent / "saved-index")
+                elif change == "head":
+                    git(admin, "update-ref", "--no-deref", "HEAD", "main~1")
+                elif change == "replaced":
+                    # Replacing a clean index with identical bytes is activity too.
+                    shutil.copy2(index, parent / "replacement")
+                    (parent / "replacement").replace(index)
+                else:
+                    item["fingerprint"].pop("admin_fingerprint", None)
+                    pathlib.Path(scan["snapshot_path"]).write_text(json.dumps(scan), encoding="utf-8")
+
+                for dry_run in (True, False):
+                    result = self.clean(scan["snapshot_path"], [item["id"]], dry_run=dry_run)
+                    self.assertEqual(result["summary"]["cleaned"], 0, result)
+                    self.assertEqual(result["summary"]["skipped"], 1)
+                    self.assertTrue(admin.is_dir())
+                if change == "staged":
+                    self.assertEqual(git(admin, "show", ":app.py").stdout, "staged only\n")
+                if change == "lock":
+                    self.assertEqual((admin / "index.lock").read_bytes(), b"busy")
+                    again = self.scan(scope="git")
+                    self.assertNotIn(str(wt), [i["path"] for i in again["items"]])
+                    protected = again["summary"]["protected_in_progress_worktrees"]
+                    self.assertIn(str(wt), [i["path"] for i in protected])
+                if change in ("hot", "corrupt", "missing"):
+                    again = self.scan(scope="git")
+                    blocked = next(i for i in again["items"] if i["path"] == str(wt))
+                    self.assertEqual(blocked["zone"], "yellow")
+                    self.assertTrue(blocked["details"]["remove_blockers"])
+                    self.assertEqual(self.clean(again["snapshot_path"], [blocked["id"]])["summary"]["skipped"], 1)
+
+    def test_prunable_checkout_path_reused_by_unrelated_files(self) -> None:
+        wt = self.tmp_root / "old-location"
+        git(self.repo, "worktree", "add", "--detach", str(wt), "main")
+        plan = wt / "docs" / "plans" / "PLAN-work.md"
+        plan.parent.mkdir(parents=True)
+        plan.write_text("draft\n", encoding="utf-8")
+        before = self.scan(name="before-move.json")
+        item = self.find_item(before, "scratch_file", plan.name)
+        moved = self.repo / ".claude" / "worktrees" / "moved"
+        moved.parent.mkdir(parents=True)
+        wt.rename(moved)
+        plan.parent.mkdir(parents=True)
+        shutil.copy2(moved / plan.relative_to(wt), plan)
+        after = self.scan()
+        self.assertNotIn(str(plan), [it["path"] for it in after["items"]])
+        self.assertNotIn(str(moved), [it["path"] for it in after["items"]])
+        self.assertEqual(self.find_item(after, "worktree", wt.name)["zone"], "yellow")
+        result = self.clean(before["snapshot_path"], [item["id"]])
+        self.assertEqual(result["summary"]["skipped"], 1)
+        self.assertEqual(plan.read_text(encoding="utf-8"), "draft\n")
+
+    def test_missing_worktree_keeps_rebase_branch_protected(self) -> None:
+        branch = "feat/rebase-offline"
+        git(self.repo, "branch", branch, "main")
+        wt = self.tmp_root / "paused-rebase"
+        git(self.repo, "worktree", "add", "--detach", str(wt), "main")
+        admin = pathlib.Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        backdate_worktree_admin(wt)
+        wt.rename(self.tmp_root / "offline")
+        before = self.scan(scope="git", name="before-lock.json")
+        ids = [self.find_item(before, "worktree", wt.name)["id"], self.find_item(before, "branch", branch)["id"]]
+        rebase = admin / "rebase-merge"
+        rebase.mkdir()
+        (rebase / "head-name").write_text(f"refs/heads/{branch}\n", encoding="utf-8")
+        after = self.scan(scope="git")
+        self.assertEqual(after["summary"]["total_candidates"], 0)
+        self.assertEqual(after["summary"]["protected_in_progress_worktrees"][0]["operations"][0]["branch"], branch)
+        result = self.clean(before["snapshot_path"], ids)
+        self.assertEqual(result["summary"]["skipped"], 2)
+        self.assertTrue(rebase.is_dir())
+        git(self.repo, "rev-parse", "--verify", f"refs/heads/{branch}")
+
     def test_invoked_from_linked_worktree_and_multi_stash_descending_drop(self) -> None:
         # Active linked worktree on feat/active
         active_wt = self.tmp_root / "wt-active"

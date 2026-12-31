@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 脚本驱动的语义化跨分支移植流（`v3.2.2`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）、确认/审查前 `0600` 状态快照锁定与防漂移/防误删忽略文件提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
+> 脚本驱动的语义化跨分支移植流（`v3.2.3`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）、确认/审查前 `0600` 状态快照锁定与防漂移/防误删忽略文件提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
 
 ## 快速触发
 
@@ -29,6 +29,8 @@ flowchart LR
 - **双向并行硬隔离**：同步“本次对话的改动”时仅提取本会话真实修改/提交（零编辑时主动提醒确认，绝不静默扫 `target..source` 兜底）；目标端仅读相关文件的最新快照与直接调用方，不泛扫并行提交历史，不碰无关脏文件。
 - **审查与确认**　快照使用临时索引和临时对象目录预演 Git 提交树，若 `--files` 显式混入未跟踪的 Git-ignored 路径直接 fail-closed 报错（`ignored_files_in_allowlist`），且仅将 Git 折叠为纯目录的缓存与噪声文件视为可跳过缓存——因此 `ops/build/`、`ops/target/` 等含已跟踪源码目录内的独占本地配置以及折叠项目构建目录（`build/`、`dist/`、`target/`）下的 `.env*` 均会受保护，同时自动跳过折叠的第三方依赖树（`node_modules/`、`.venv/`、`venv/`、`Pods/` 等），避免依赖包示例 `.env*` 触发误拦与全量遍历。`finish` 从暂存到提交期间锁定工作区索引，提交前比对暂存树与预演结果。缺少预演结果的旧快照或 `can_finish: false` 快照需经用户确认解除阻断后重新生成快照再提交。
 - **收尾选项**　仅当 `can_finish: true` 时推荐提交并清理临时工作区。遇到阻断项时，确认卡会列出原因、遵循 `agent_guidance`、推荐保留工作区并隐藏提交选项。涉及复杂改写或跳测时，仍可选择 [`/agent-review`](../agent-review/README.zh-CN.md)。
+
+遇到 `target_prunable_worktree` 时先保留登记。存储设备离线时请重新挂载。若目录已移动，确认新路径后可用 `git worktree repair <新路径>` 修复登记。若确定工作区已废弃，先用 [`/repo-clean`](../repo-clean/README.zh-CN.md) 只读检查暂存内容和进行中的 Git 操作。处理后重新运行 `sense`。
 
 ## 真实输出示例
 

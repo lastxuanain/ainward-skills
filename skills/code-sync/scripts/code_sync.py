@@ -50,6 +50,11 @@ MARKER_SCHEMA_VERSION = 1
 SNAPSHOT_SCHEMA_VERSION = 2
 STALE_SNAPSHOT_MAX_AGE_SECONDS = 86400
 MAX_IGNORED_DIR_WALK_FILES = 500
+PRUNABLE_GUIDANCE = (
+    "Keep the registration. Reconnect an offline checkout or, if moved, confirm its new path "
+    "before using `git worktree repair <new-path>`. For an abandoned checkout, use /repo-clean "
+    "to check the private index, HEAD and locks before considering cleanup. Then re-run sense."
+)
 
 # Kept in exact parity with skills/repo-clean/scripts/repo_clean.py (verified in tests).
 REGENERABLE_CACHE_DIRS = {
@@ -550,6 +555,11 @@ def detect_in_progress_git_ops(wt_path: str, *, include_index_lock: bool = True)
         return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
     raw_gd = gd_proc.stdout.strip()
     wt_git_dir = realpath_str(raw_gd if os.path.isabs(raw_gd) else os.path.join(wt_path, raw_gd))
+    return detect_git_dir_ops(wt_git_dir, include_index_lock=include_index_lock)
+
+
+def detect_git_dir_ops(wt_git_dir: str, *, include_index_lock: bool = True) -> List[Dict[str, Any]]:
+    """Check the private gitdir even when its linked checkout is unavailable."""
     if not os.path.isdir(wt_git_dir):
         return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
 
@@ -1144,6 +1154,8 @@ def cmd_sense(repo_arg: str, target: Optional[str], remote: str) -> Dict[str, An
     }
     if target:
         res["target"] = inspect_target(ctx, target, remote)
+        if res["target"]["decision_reason"] == "target_prunable_worktree":
+            res["target"]["agent_guidance"] = PRUNABLE_GUIDANCE
     return res
 
 
@@ -1179,8 +1191,7 @@ def cmd_prepare(
     if info["prunable_worktree"]:
         raise CodeSyncError(
             f"Refusing to prepare target '{target}': branch is still registered to a missing/prunable worktree at "
-            f"'{info['prunable_worktree']}'. Remove that stale worktree registration (e.g. via /repo-clean or "
-            "`git worktree remove`) before retrying.",
+            f"'{info['prunable_worktree']}'. {PRUNABLE_GUIDANCE}",
             error_code="target_prunable_worktree",
             details={
                 "target_branch": target,
@@ -2183,12 +2194,7 @@ def agent_guidance_for_error(error_code: str, details: Optional[Dict[str, Any]] 
             "never remove lock files, abort/reset Git state, or fall back to raw git commands."
         )
     if error_code == "target_prunable_worktree":
-        return (
-            "The target branch is still registered to a missing/prunable worktree, so Git cannot "
-            "mount it elsewhere. Pause and ask the user to remove that stale worktree registration "
-            "(e.g. via /repo-clean or targeted `git worktree remove`) before retrying; never run "
-            "global `git worktree prune` unprompted."
-        )
+        return PRUNABLE_GUIDANCE
     if error_code == "snapshot_not_finishable":
         return (
             "This snapshot was sealed with can_finish=false and is permanently disqualified from finish, "

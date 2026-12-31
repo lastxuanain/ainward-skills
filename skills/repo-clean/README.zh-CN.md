@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 面向 PR 合入与并发多 Agent 任务后的确定性脚本化清理流（`v3.2.4`）。通过零第三方依赖的 Python 3 脚本（[`scripts/repo_clean.py`](scripts/repo_clean.py)）一次性完成离线只读扫描、`.env` SHA-256 哈希比对、`code-sync` 临时工作区安全识别、静置时间判定与 TOCTOU 防漂移执行——**将 100% 确定性安全项归入 `🟢` 一键清理，为 `🟡` 模糊项预打包受限预览供 AI 给出 1 句摘要与 `(推荐：删/留)`**，通过删前持久落盘备份、系统回收站/仓库外备份目录与 Commit SHA 回执保障唯一数据可恢复。
+> 面向 PR 合入与并发多 Agent 任务后的确定性脚本化清理流（`v3.2.5`）。通过零第三方依赖的 Python 3 脚本（[`scripts/repo_clean.py`](scripts/repo_clean.py)）一次性完成离线只读扫描、`.env` SHA-256 哈希比对、`code-sync` 临时工作区安全识别、静置时间判定与 TOCTOU 防漂移执行——**将 100% 确定性安全项归入 `🟢` 一键清理，为 `🟡` 模糊项预打包受限预览供 AI 给出 1 句摘要与 `(推荐：删/留)`**，通过删前持久落盘备份、系统回收站/仓库外备份目录与 Commit SHA 回执保障唯一数据可恢复。
 
 ## 快速触发
 
@@ -27,6 +27,8 @@ flowchart LR
 - **防并发漂移执行与全量可恢复**：`clean --snapshot <tmp> --ids <csv>` 在执行前实时复验每项 SHA/OID/mtime/哈希、`<base_branch>` 实时祖先关系与 `🟢` worktree/stash 判绿依据（`base_sha` / `HEAD`）、特殊索引标记及父目录符号链接归属——扫描后被并行会话改动的项自动跳过（`drifted`），含子模块或 `skip-worktree`/`assume-unchanged` 标记的 worktree 直接 refuse；严格按 `Worktree（删除前先将独占忽略文件持久写入 fallback_dir——备份路径不可用时直接中止且原数据零改动；脏态备份为受保护 stash；仅通过定向 git worktree remove 移除选中项，绝不使用 --force 也绝不执行全局 git worktree prune 连带误清其他失效 worktree；若被拒则清理刚写入的副本并以 --index 回滚 stash 且不污染回收站；删除成功后在 auto 模式下再尽力移入系统回收站，移入失败则安全保留在 fallback_dir）→ 本地分支 → Stash（删除前复核 🟢 实时匹配依据并按 OID 重新定位，删除后核对 Git 回执）→ 临时/草稿文件` 执行；待删草稿/临时文件统一走系统回收站（`trash`/`gio trash`/`trash-put`），无回收站环境自动退回 `~/.local/share/repo-clean-trash/<repo>/<ts>/`，临时快照以 `0600` 权限落盘并自动清理超 24 小时陈旧快照，输出可复制的 `git branch` / `git stash apply --index` 恢复回执（在分叉分支遇索引冲突时提示改用 `git stash branch <name> <oid>` 而非去掉 `--index`；绝不运行 `git gc --prune=now`）。
 
 如果其他工作区恰好在删除时写入 stash，Git 回报的删除对象可能与选择不符。脚本会尝试把误删的对象放回 stash 列表顶部，报告实际 OID、恢复结果与结构化 `agent_guidance`，并停止后续 stash 删除。
+
+工作区目录失联时，Git 的独立索引里仍可能留有暂存内容。请先重新挂载存储设备。若目录已移动，确认新路径后可用 `git worktree repair <新路径>` 修复登记。仅在登记信息可核实、索引干净且已静置时才允许清理。游离提交还须有保留的分支、标签或远程跟踪引用可达。检查失败或旧快照缺少登记指纹时，脚本会跳过该项，处理后需重新扫描。
 
 ## 真实输出示例
 

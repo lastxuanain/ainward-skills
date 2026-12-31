@@ -8,7 +8,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.4"
+  version: "3.2.5"
 ---
 
 # Repo Clean (低心智负担仓库与关联工作区清理)
@@ -68,11 +68,20 @@ items and clear user confirmation.
    - **Deterministic `🟢` vs. `🟡` split**: requires idle `> 10 min`; puts only
      truly merged branches, clean idle verified `code-sync` temp worktrees
      (`stale_code_sync_worktree` — removes temp dir only, keeping protected
-     branches intact), and exact-matched/empty stashes in `🟢`. Routes
+     branches intact), verified idle registrations for missing checkouts,
+     and exact-matched/empty stashes in `🟢`. Routes
      patch-equivalent (`git cherry`) unmerged branches, worktrees with unique
      ignored files / submodules / `skip-worktree` flags, legacy unmarked
      `*-sync-*` checkouts, and AI scratch docs (`PLAN*`, `docs/plans/`, etc.)
      to `🟡` with pre-bundled previews.
+   - **Missing or moved checkouts**: for `details.prunable`, identify the
+     path and suggest reconnecting offline storage or confirming a moved
+     checkout's new path for `git worktree repair <new-path>`. Only include
+     verified abandoned registrations in cleanup. Always recommend keeping
+     worktrees with `details.remove_blockers`. Explain `staged_changes` or
+     unreadable private state. For `unreferenced_head`, report
+     `preview.head_sha` and suggest preserving it on a branch before rescanning.
+     Never repair paths or create refs without approval.
 2. **Clean exit (`summary.total_candidates == 0`)**: confirm clean in 2 lines
    (mention optional `git fetch --prune` only if `repo.remotes` is non-empty;
    if `summary.protected_locked_worktrees` or

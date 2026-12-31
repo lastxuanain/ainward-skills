@@ -556,6 +556,77 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertFalse(temp_wt.exists())
         self.assertEqual(git(self.repo, "show", "main:core.py").stdout, reviewed_code)
 
+    def test_moved_sync_worktree_preserves_index_only_edits_through_repair(self) -> None:
+        git(self.repo, "checkout", "-b", "feat/moved")
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        wt = pathlib.Path(prep["landing_path"])
+        original = (wt / "core.py").read_bytes()
+        staged = b"def compute(x):\n    return x + 42\n"
+        (wt / "core.py").write_bytes(staged)
+        git(wt, "add", "core.py")
+        (wt / "core.py").write_bytes(original)
+        admin = pathlib.Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        backdate_worktree_admin(wt)
+        index = admin / "index"
+        before = (index.read_bytes(), index.stat().st_mtime_ns)
+        moved = self.tmp_root / "relocated checkout"
+        wt.rename(moved)
+
+        sense = run_script(CODE_SYNC_SCRIPT, "sense", "--repo", str(self.repo), "--target", "main")
+        self.assertEqual(sense["target"]["decision_reason"], "target_prunable_worktree")
+        scan = run_script(
+            REPO_CLEAN_SCRIPT, "scan", "--repo", str(self.repo), "--scope", "git",
+            "--snapshot-out", str(self.tmp_root / "moved.json"),
+        )
+        item = next(it for it in scan["items"] if it["path"] == str(wt))
+        self.assertEqual(item["zone"], "yellow")
+        self.assertTrue(item["details"]["is_dirty"])
+        self.assertIn("staged_changes", item["details"]["remove_blockers"])
+        for opts in (["--dry-run"], []):
+            result = run_script(
+                REPO_CLEAN_SCRIPT, "clean", "--snapshot", scan["snapshot_path"], "--ids", str(item["id"]),
+                "--trash-mode", "fallback", "--fallback-dir", str(self.tmp_root / "backups"), *opts,
+            )
+            self.assertEqual(result["summary"]["cleaned"], 0)
+            self.assertIn("staged_changes", result["skipped"][0]["reason"])
+        self.assertEqual((index.read_bytes(), index.stat().st_mtime_ns), before)
+        git(self.repo, "worktree", "repair", str(moved))
+        self.assertEqual(git(moved, "show", ":core.py").stdout.encode(), staged)
+        self.assertEqual((moved / "core.py").read_bytes(), original)
+        self.assertEqual(git(moved, "rev-parse", "HEAD").stdout.strip(), prep["base_sha"])
+        repaired = run_script(CODE_SYNC_SCRIPT, "sense", "--repo", str(self.repo), "--target", "main")
+        self.assertEqual(repaired["target"]["mounted_worktree"], str(moved))
+        self.assertTrue(repaired["target"]["mounted_worktree_dirty"])
+
+    def test_prunable_index_replaced_during_final_check_is_preserved(self) -> None:
+        rc = load_module("rc_prunable_race", REPO_CLEAN_SCRIPT)
+        wt = self.tmp_root / "late-stage"
+        git(self.repo, "worktree", "add", "--detach", str(wt), "main")
+        admin = pathlib.Path(git(wt, "rev-parse", "--absolute-git-dir").stdout.strip())
+        backdate_worktree_admin(wt)
+        wt.rename(self.tmp_root / "moved")
+        scan = rc.build_scan_result(str(self.repo), "git", 600, 10, 50, 4096, str(self.tmp_root / "race.json"))
+        item = next(i for i in scan["items"] if i["path"] == str(wt))
+        self.assertEqual(item["zone"], "green")
+        (self.repo / "late.txt").write_text("late staged edit\n", encoding="utf-8")
+        oid = git(self.repo, "hash-object", "-w", "late.txt").stdout.strip()
+        real_git = rc.run_git
+        injected = []
+
+        def stage_after_diff(repo, args, **kwargs):
+            result = real_git(repo, args, **kwargs)
+            if "diff-index" in args and not injected:
+                git(admin, "update-index", "--cacheinfo", f"100644,{oid},core.py")
+                injected.append(True)
+            return result
+
+        with mock.patch.object(rc, "run_git", side_effect=stage_after_diff):
+            result = rc.execute_clean(scan["snapshot_path"], str(item["id"]), False, "fallback", None)
+        self.assertTrue(injected)
+        self.assertEqual(result["summary"]["skipped"], 1, result)
+        self.assertIn("admin_state_changed_during_check", result["skipped"][0]["reason"])
+        self.assertEqual(git(admin, "show", ":core.py").stdout, "late staged edit\n")
+
     def test_code_sync_to_repo_clean_handoff_preserves_unique_env_across_backup_failure_and_recovery(self) -> None:
         git(self.repo, "checkout", "-b", "feat/handoff")
         main_before = git(self.repo, "rev-parse", "refs/heads/main").stdout.strip()
@@ -1109,6 +1180,7 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
 
         shared_exact = (
             "build_collapsed_env_probe_pathspecs",
+            "detect_git_dir_ops",
             "detect_in_progress_git_ops",
             "detect_index_special_flags",
             "escape_git_glob_pathspec",

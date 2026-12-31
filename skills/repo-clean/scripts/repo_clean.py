@@ -25,6 +25,7 @@ import os
 import pathlib
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -360,7 +361,7 @@ def compute_dirty_digest(wt_path: str, non_ignored: Sequence[Tuple[str, str]]) -
     return h.hexdigest()
 
 
-def parse_worktrees(repo: str) -> List[Dict[str, Any]]:
+def parse_worktrees(repo: str, git_common_dir: Optional[str] = None) -> List[Dict[str, Any]]:
     proc = run_git(repo, ["worktree", "list", "--porcelain"], check=True)
     worktrees: List[Dict[str, Any]] = []
     cur: Dict[str, Any] = {}
@@ -406,6 +407,11 @@ def parse_worktrees(repo: str) -> List[Dict[str, Any]]:
             cur["prunable_reason"] = line[len("prunable") :].strip() or None
     if cur:
         worktrees.append(cur)
+    missing = [wt for wt in worktrees if wt["prunable"] or not wt["exists"]]
+    if missing and git_common_dir:
+        admins = prunable_git_dirs(git_common_dir)
+        for wt in missing:
+            wt["admin_dir"] = admins.get(os.path.normpath(os.path.join(wt["raw_path"], ".git")))
     return worktrees
 
 
@@ -435,7 +441,7 @@ def discover_repo_context(repo_arg: str, *, compute_git_dir_size: bool = True) -
     remotes_proc = run_git(active_worktree, ["remote"])
     remotes = [r.strip() for r in remotes_proc.stdout.splitlines() if r.strip()]
 
-    worktrees = parse_worktrees(active_worktree)
+    worktrees = parse_worktrees(active_worktree, git_common_dir)
     primary_worktree = active_worktree
     for wt in worktrees:
         if not wt["bare"] and wt["exists"]:
@@ -1104,6 +1110,11 @@ def detect_in_progress_git_ops(wt_path: str, *, include_index_lock: bool = True)
         return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
     raw_gd = gd_proc.stdout.strip()
     wt_git_dir = realpath_str(raw_gd if os.path.isabs(raw_gd) else os.path.join(wt_path, raw_gd))
+    return detect_git_dir_ops(wt_git_dir, include_index_lock=include_index_lock)
+
+
+def detect_git_dir_ops(wt_git_dir: str, *, include_index_lock: bool = True) -> List[Dict[str, Any]]:
+    """Check the private gitdir even when its linked checkout is unavailable."""
     if not os.path.isdir(wt_git_dir):
         return [{"op": "unreadable_git_dir", "artifact": ".git", "branch": None}]
 
@@ -1243,6 +1254,152 @@ def read_code_sync_marker(wt_path: str, git_common_dir: str) -> Optional[Dict[st
     }
 
 
+def prunable_git_dirs(git_common_dir: str) -> Dict[str, Optional[str]]:
+    """Index exact back-pointers once per listing. Git can suffix duplicate basenames."""
+    root = pathlib.Path(git_common_dir) / "worktrees"
+    matches: Dict[str, Optional[str]] = {}
+    try:
+        if root.is_symlink():
+            return {}
+        for admin in root.iterdir():
+            pointer = admin / "gitdir"
+            if admin.is_symlink() or not admin.is_dir() or pointer.is_symlink() or not pointer.is_file():
+                continue
+            # A relative gitdir path is relative to this registration, not to the caller.
+            raw = os.fsdecode(pointer.read_bytes()).rstrip("\r\n")
+            path = os.path.normpath(admin / raw)
+            matches[path] = str(admin) if path not in matches else None
+    except OSError:
+        return {}
+    return matches
+
+
+def worktree_operations(wt: Dict[str, Any]) -> List[Dict[str, Any]]:
+    if wt["bare"]:
+        return []
+    if wt["prunable"] or not wt["exists"]:
+        admin = wt.get("admin_dir")
+        return detect_git_dir_ops(admin) if admin else []
+    return detect_in_progress_git_ops(wt["path"])
+
+
+def detached_head_blocker(ctx: Dict[str, Any], wt: Dict[str, Any]) -> Optional[str]:
+    """A worktree's own HEAD and reflog disappear on removal. Do not count them as backups."""
+    if wt["branch"]:
+        return None
+    if not wt["detached"] or not wt["head"]:
+        return "unverifiable_head"
+    proc = run_git(
+        ctx["active_worktree"],
+        ["--no-replace-objects", "for-each-ref", "--format=%(refname)", f"--contains={wt['head']}",
+         "refs/heads", "refs/tags", "refs/remotes"],
+    )
+    if proc.returncode or proc.stderr.strip():
+        return "unverifiable_head"
+    if not set(proc.stdout.splitlines()).difference(ctx.get("deleting_refs", ())):
+        return "unreferenced_head"
+    return None
+
+
+def admin_file_stamp(st: os.stat_result) -> Tuple[int, ...]:
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def inspect_prunable_worktree(
+    ctx: Dict[str, Any], wt: Dict[str, Any], now: float, idle_seconds: int,
+) -> Dict[str, Any]:
+    """Prove that removing a missing checkout's private Git state is safe."""
+    admin = wt.get("admin_dir")
+    blockers: List[str] = []
+    signals: List[Tuple[str, Optional[float]]] = []
+    fingerprint: Dict[str, Any] = {}
+    try:
+        if not admin or not wt["prunable"] or wt["exists"] or not wt["head"]:
+            raise RepoCleanError("unverifiable_registration")
+        git_args = ["--no-replace-objects", f"--git-dir={admin}"]
+        repo = ctx["active_worktree"]
+        identity = run_git(repo, [*git_args, "rev-parse", "--git-common-dir", "--git-path", "index", "HEAD"])
+        index = os.path.join(admin, "index")
+        if (
+            identity.returncode or identity.stderr.strip()
+            or identity.stdout.splitlines() != [ctx["git_common_dir"], index, wt["head"]]
+        ):
+            raise RepoCleanError("unverifiable_registration")
+
+        fingerprint["git_dir"] = admin
+        stamps: Dict[str, Tuple[int, ...]] = {}
+        for name in ("HEAD", "index", "gitdir", "commondir"):
+            path = os.path.join(admin, name)
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode):
+                raise RepoCleanError("unverifiable_admin_file")
+            stamps[path] = admin_file_stamp(st)
+            fingerprint[name] = [*stamps[path], sha256_path(path)]
+            if name in ("HEAD", "index"):
+                signals.append((name, st.st_mtime))
+
+        diff = run_git(
+            repo,
+            [*git_args, "diff-index", "--cached", "--quiet", "--no-ext-diff",
+             "--ignore-submodules=none", wt["head"], "--"],
+        )
+        if diff.returncode == 1:
+            blockers.append("staged_changes")
+        elif diff.returncode or diff.stderr.strip():
+            blockers.append("unverifiable_index")
+        head_blocker = detached_head_blocker(ctx, wt)
+        if head_blocker:
+            blockers.append(head_blocker)
+        ops = detect_git_dir_ops(admin)
+        if ops:
+            blockers.append(f"active git operation in progress ({format_in_progress_git_ops(ops)})")
+        # An index writer can finish and drop its lock while the Git probes are running.
+        if any(admin_file_stamp(os.lstat(path)) != before for path, before in stamps.items()):
+            raise RepoCleanError("admin_state_changed_during_check")
+        # lexists() alone also returns False for inaccessible paths.
+        try:
+            os.lstat(wt["raw_path"])
+        except FileNotFoundError:
+            pass
+        else:
+            raise RepoCleanError("checkout_path_exists")
+    except OSError:
+        blockers.append("unreadable_admin_state")
+    except RepoCleanError as exc:
+        blockers.append(str(exc))
+
+    idle, min_age, _ = evaluate_idle(now, idle_seconds, signals)
+    if signals and not idle:
+        blockers.append("recent_admin_activity")
+    zone = "green" if idle and not blockers else "yellow"
+    preview = {
+        "head_sha": wt["head"],
+        "remove_blockers": blockers,
+        "agent_guidance": "Reconnect an offline checkout or confirm its new path for git worktree repair before cleanup.",
+    }
+    return {
+        "zone": zone,
+        "green_basis": "prunable" if zone == "green" else None,
+        "idle": idle,
+        "min_age_seconds": min_age,
+        "size_bytes": 0,
+        "is_dirty": "staged_changes" in blockers,
+        "dirty_digest": sha256_bytes(b""),
+        "admin_fingerprint": fingerprint,
+        "identical_ignored": [],
+        "unique_ignored": [],
+        "unverifiable_ignored": False,
+        "unverifiable_reasons": [],
+        "reasons": ["prunable_missing_dir", *blockers],
+        "remove_blockers": blockers,
+        "index_special_flags": [],
+        "code_sync_carrier": False,
+        "code_sync_marker_sha256": None,
+        "code_sync_target_branch": None,
+        "preview": preview,
+    }
+
+
 def inspect_worktree_state(
     ctx: Dict[str, Any],
     wt: Dict[str, Any],
@@ -1252,54 +1409,12 @@ def inspect_worktree_state(
 ) -> Dict[str, Any]:
     wt_path = wt["path"]
     if wt["prunable"] or not wt["exists"]:
-        # Check admin HEAD mtime if discoverable via git worktree admin dir.
-        admin_head_mtime: Optional[float] = None
-        wt_admin_root = os.path.join(ctx["git_common_dir"], "worktrees")
-        if os.path.isdir(wt_admin_root):
-            try:
-                for entry in os.scandir(wt_admin_root):
-                    gitdir_file = os.path.join(entry.path, "gitdir")
-                    if os.path.isfile(gitdir_file):
-                        try:
-                            pointed = pathlib.Path(gitdir_file).read_text(encoding="utf-8", errors="replace").strip()
-                            pointed_parent = os.path.normpath(os.path.dirname(pointed))
-                            if pointed_parent == os.path.normpath(wt["raw_path"]) or pointed_parent == wt_path:
-                                head_file = os.path.join(entry.path, "HEAD")
-                                if os.path.exists(head_file):
-                                    admin_head_mtime = os.lstat(head_file).st_mtime
-                                break
-                        except OSError:
-                            continue
-            except OSError:
-                pass
-        if admin_head_mtime is not None:
-            idle, min_age, _ = evaluate_idle(now, idle_seconds, [("admin_head", admin_head_mtime)])
-        else:
-            idle, min_age = True, None
-        zone = "green" if idle else "yellow"
-        reasons = ["prunable_missing_dir"] if idle else ["prunable_missing_dir", "hot_admin_head"]
-        return {
-            "zone": zone,
-            "green_basis": "prunable" if zone == "green" else None,
-            "idle": idle,
-            "min_age_seconds": min_age,
-            "size_bytes": 0,
-            "is_dirty": False,
-            "dirty_digest": sha256_bytes(b""),
-            "identical_ignored": [],
-            "unique_ignored": [],
-            "unverifiable_ignored": False,
-            "unverifiable_reasons": [],
-            "reasons": reasons,
-            "remove_blockers": [],
-            "index_special_flags": [],
-            "code_sync_carrier": False,
-            "code_sync_marker_sha256": None,
-            "code_sync_target_branch": None,
-            "preview": {},
-        }
+        return inspect_prunable_worktree(ctx, wt, now, idle_seconds)
 
     remove_blockers = detect_worktree_remove_blockers(wt_path)
+    head_blocker = detached_head_blocker(ctx, wt)
+    if head_blocker:
+        remove_blockers.append(head_blocker)
     index_special_flags = detect_index_special_flags(wt_path)
     sync_marker = read_code_sync_marker(wt_path, ctx["git_common_dir"])
     is_code_sync_carrier = bool(
@@ -1392,8 +1507,10 @@ def inspect_worktree_state(
         zone = "yellow"
         if is_code_sync_carrier:
             reasons.append("stale_code_sync_worktree")
-        if remove_blockers:
+        if any(b.startswith("initialized_submodule:") for b in remove_blockers):
             reasons.append("contains_submodules")
+        if head_blocker:
+            reasons.append(head_blocker)
         if index_special_flags:
             reasons.append("index_special_flags")
         if is_dirty:
@@ -1434,6 +1551,8 @@ def inspect_worktree_state(
             preview["unverifiable_reasons"] = ignored_info["unverifiable_reasons"]
         if remove_blockers:
             preview["remove_blockers"] = remove_blockers
+        if head_blocker:
+            preview["head_sha"] = wt["head"]
         if index_special_flags:
             preview["index_special_flags"] = index_special_flags
         if b_info is not None and b_info["cherry_equivalent"] and b_info["preview"]:
@@ -1937,6 +2056,9 @@ def scan_scratch_and_temp_files(
             norm_abs = os.path.normpath(abs_p)
             if norm_abs in seen_abs or not os.path.lexists(abs_p):
                 continue
+            # A relocated checkout can still have a .git file before Git knows its new path.
+            if os.path.lexists(os.path.join(abs_p, ".git")):
+                continue
             if rel in tracked or any(t.startswith(rel + "/") for t in tracked):
                 continue
             if is_protected_persistent_path(rel):
@@ -2054,11 +2176,7 @@ def build_scan_result(
 
     for wt in ctx["worktrees"]:
         all_registered_worktree_paths.append(wt["path"])
-        in_progress_ops = (
-            detect_in_progress_git_ops(wt["path"])
-            if (not wt["bare"] and wt["exists"] and not wt["prunable"])
-            else []
-        )
+        in_progress_ops = worktree_operations(wt)
         is_protected_wt = wt["bare"] or wt["locked"] or bool(in_progress_ops) or wt["path"] in protected_worktree_paths
         if is_protected_wt:
             protected_worktree_paths.add(wt["path"])
@@ -2115,6 +2233,7 @@ def build_scan_result(
                 "prunable": bool(wt["prunable"] or not wt["exists"]),
                 "head_sha": wt["head"],
                 "branch": wt["branch"],
+                "admin_fingerprint": state.get("admin_fingerprint"),
                 "is_dirty": state["is_dirty"],
                 "dirty_digest": state["dirty_digest"],
                 "identical_ignored": state["identical_ignored"],
@@ -2143,7 +2262,8 @@ def build_scan_result(
         items.append(wt_item)
         if wt["branch"]:
             candidate_worktrees_by_branch[wt["branch"]] = wt_item
-        if state["zone"] == "yellow" and wt["exists"] and wt["path"] not in kept_worktrees_for_scratch:
+        if (state["zone"] == "yellow" and wt["exists"] and not wt["prunable"]
+                and wt["path"] not in kept_worktrees_for_scratch):
             kept_worktrees_for_scratch.append(wt["path"])
 
     # 2. Local branches
@@ -2517,7 +2637,7 @@ def verify_worktree_live(
         return False, "protected: active or primary worktree", None
 
     live_wt: Optional[Dict[str, Any]] = None
-    for wt in ctx["worktrees"]:
+    for wt in parse_worktrees(ctx["active_worktree"], ctx["git_common_dir"]):
         if wt["path"] == wt_path or os.path.normpath(wt["raw_path"]) == os.path.normpath(fp["raw_path"]):
             live_wt = wt
             break
@@ -2525,13 +2645,25 @@ def verify_worktree_live(
         return False, "already_gone", None
     if live_wt["bare"] or live_wt["locked"]:
         return False, "protected: bare or locked worktree", None
+    if live_wt["head"] != fp["head_sha"]:
+        return False, "drifted: worktree HEAD changed since scan", None
+    if live_wt["branch"] != fp["branch"]:
+        return False, "drifted: worktree branch changed since scan", None
 
     if fp["prunable"]:
-        if live_wt["exists"]:
-            return False, "drifted: prunable worktree directory now exists", None
+        if live_wt["exists"] or not live_wt["prunable"] or live_wt["raw_path"] != fp["raw_path"]:
+            return False, "drifted: worktree is no longer missing at the scanned path", None
+        state = inspect_prunable_worktree(ctx, live_wt, time.time(), ctx.get("idle_seconds", DEFAULT_IDLE_SECONDS))
+        if state["remove_blockers"]:
+            return False, "protected: " + ", ".join(state["remove_blockers"]), None
+        if (
+            state["zone"] != "green" or fp.get("green_basis") != "prunable"
+            or not fp.get("admin_fingerprint") or fp["admin_fingerprint"] != state["admin_fingerprint"]
+        ):
+            return False, "drifted: missing or changed worktree admin fingerprint; rescan required", None
         return True, None, live_wt
 
-    if not live_wt["exists"]:
+    if not live_wt["exists"] or live_wt["prunable"]:
         return False, "drifted: worktree directory disappeared since scan", None
     live_in_progress_ops = detect_in_progress_git_ops(wt_path)
     if live_in_progress_ops:
@@ -2540,12 +2672,7 @@ def verify_worktree_live(
             f"protected: active git operation in progress ({format_in_progress_git_ops(live_in_progress_ops)})",
             None,
         )
-    if live_wt["head"] != fp["head_sha"]:
-        return False, "drifted: worktree HEAD changed since scan", None
-    if live_wt["branch"] != fp["branch"]:
-        return False, "drifted: worktree branch changed since scan", None
-
-    if fp.get("zone") == "green" and not fp["prunable"]:
+    if fp.get("zone") == "green":
         green_basis = fp.get("green_basis")
         live_base_sha = ctx["base_sha"]
         if green_basis == "detached_at_base":
@@ -2576,6 +2703,9 @@ def verify_worktree_live(
         ):
             return False, "drifted: code-sync marker changed or disappeared since scan", None
 
+    head_blocker = detached_head_blocker(ctx, live_wt)
+    if head_blocker:
+        return False, f"protected: {head_blocker} ({live_wt['head']}); retain the commit and rescan", None
     live_blockers = detect_worktree_remove_blockers(wt_path)
     if live_blockers:
         return False, f"refused: worktree contains initialized submodules ({', '.join(live_blockers)}); remove manually", None
@@ -2679,6 +2809,8 @@ def verify_file_live(ctx: Dict[str, Any], item: Dict[str, Any]) -> Tuple[bool, O
     abs_p = item["path"]
 
     # Defense-in-depth containment & protection floor check.
+    if not any(w["path"] == wt_path and w["exists"] and not w["prunable"] for w in ctx["worktrees"]):
+        return False, "drifted: scratch file no longer belongs to an available worktree"
     norm_abs = os.path.normpath(abs_p)
     if not is_subpath(norm_abs, wt_path):
         return False, "protected: path outside worktree"
@@ -2688,6 +2820,8 @@ def verify_file_live(ctx: Dict[str, Any], item: Dict[str, Any]) -> Tuple[bool, O
         return False, "protected: persistent config or env file"
     if not os.path.lexists(abs_p):
         return False, "already_gone"
+    if os.path.lexists(os.path.join(abs_p, ".git")):
+        return False, "protected: possible moved checkout"
 
     # Never delete if path is or overlaps another registered Git worktree.
     for wt in ctx["worktrees"]:
@@ -2769,6 +2903,8 @@ def execute_clean(
     selected_items = [items_by_id[i] for i in selected_ids]
     selected_worktrees = [it for it in selected_items if it["category"] == "worktree"]
     selected_branches = [it for it in selected_items if it["category"] == "branch"]
+    ctx["idle_seconds"] = snap_repo.get("idle_seconds", DEFAULT_IDLE_SECONDS)
+    ctx["deleting_refs"] = {f"refs/heads/{it['fingerprint']['branch']}" for it in selected_branches}
     selected_stashes = [it for it in selected_items if it["category"] == "stash"]
     selected_files = [it for it in selected_items if it["category"] in ("temp_file", "scratch_file")]
 
@@ -3069,17 +3205,14 @@ def execute_clean(
             failed.append({"id": it["id"], "category": "worktree", "name": it["name"], "path": wt_path, "error": str(exc)})
 
     # Refresh live worktree list after Phase 1 for branch/file checks.
-    live_worktrees_after_p1 = parse_worktrees(repo)
+    live_worktrees_after_p1 = parse_worktrees(repo, ctx["git_common_dir"])
+    ctx["worktrees"] = live_worktrees_after_p1
     protected_checked_out: Set[str] = set()
     active_checked_out_branches: Set[str] = set()
     for wt in live_worktrees_after_p1:
         if wt["path"] in removed_worktree_paths and dry_run:
             continue
-        wt_in_progress_ops = (
-            detect_in_progress_git_ops(wt["path"])
-            if (not wt["bare"] and wt["exists"] and not wt["prunable"])
-            else []
-        )
+        wt_in_progress_ops = worktree_operations(wt)
         if wt["branch"]:
             active_checked_out_branches.add(wt["branch"])
             if (

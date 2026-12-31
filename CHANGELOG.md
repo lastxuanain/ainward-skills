@@ -12,9 +12,16 @@ Cross-boundary acceptance upgrades for `plan-review` (`v2.3.0`) and `agent-revie
 
 | Skill | Version | Highlights |
 |-------|---------|------------|
+| `repo-clean` | `3.2.5` | Preserve staged changes, active Git operations and unreferenced detached commits when a worktree goes missing. |
+| `code-sync` | `3.2.3` | Guide users to reconnect or repair a missing checkout before considering cleanup. |
 | `plan-review` | `2.3.0` | Map journeys to observable criteria and report execution evidence per scenario. |
 | `agent-review` | `2.6.0` | Independently inspect downstream paths and distinguish code verdicts from business acceptance. |
 | `frontend-craft` | `3.1.0` | Refocused 80%+ on UI visual & interaction craft with lazy-loaded `references/design-craft-playbook.md` (stripped pure-engineering & Google Web-API lectures); added **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** so existing-repo/B2B UI polish and previews actively modernize dated AntD/Element/MUI chrome (frosted subtle scrim, `1px` hairline ring, concentric radii, recessed input + tonal footer, aligned semantic icon badge or clean icon-less header, `resize: none` + `placeholder` + `tabular-nums` counter, optional quick-fill reason chips, unified CJK punctuation `？`, disabled/subdued CTA on empty required inputs, and zero AntD 2-char spaced `取 消` buttons) rather than shipping timid copy/color tweaks; set youthful expressive commercial visual default, risk-graded confirmation ladder (`Undo Toast` → anchored `Popover`/morph → consequence-clear `Dialog` → `100dvh` `Drawer`), crisp action-verb microcopy, `prefers-reduced-motion`-safe spring trigger micro-interactions, existing-repo zero-unapproved-install stack discipline (`React + Base UI/shadcn/ui + Motion` for greenfield; `Remotion` video-only), capability-adaptive commercial research & live desktop/mobile browser QA (honest `Not verified` when unavailable), and concise Design Decision Logs while preserving 5-state async UX, CJK IME safety, and 1-line surgical tweak restraint |
+
+### Fixed
+
+- `repo-clean` checks a missing worktree's private registration, index, HEAD and locks at scan and removal. Unverifiable or changed registrations and old snapshots without this fingerprint cannot authorize removal. Detached commits need a surviving branch, tag or remote-tracking ref even when the checkout still exists.
+- `code-sync` keeps the registration intact and suggests reconnecting storage or using `git worktree repair` for moved checkouts. Regression tests replay the repair and verify that the staged and working copies both survive.
 
 ### Added
 

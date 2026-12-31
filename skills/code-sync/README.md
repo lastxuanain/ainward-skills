@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Script-backed semantic cross-branch porting (`v3.2.2`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), pre-confirmation/pre-review `0600` state snapshots, and drift-verified, ignored-file-safe temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
+> Script-backed semantic cross-branch porting (`v3.2.3`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), pre-confirmation/pre-review `0600` state snapshots, and drift-verified, ignored-file-safe temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
 
 ## Quick Trigger
 
@@ -29,6 +29,8 @@ flowchart LR
 - **Strict bidirectional isolation**: Session-scoped syncs extract **only** edits/commits authored in the current conversation (stopping cleanly if zero edits exist instead of scanning `target..source`); target inspection reads only the latest snapshot and direct callers/peers without browsing unrelated parallel commit logs or touching unrelated dirty files.
 - **Review and confirmation** — The snapshot previews the Git tree using a temporary index and object directory, refuses untracked Git-ignored paths in `--files` (`ignored_files_in_allowlist`), and only treats Git-collapsed pure cache directories and regenerable noise files as skippable caches—protecting non-`.env` ignored files inside tracked source directories (`ops/build/`, `ops/target/`) as well as `.env*` inside collapsed project build/cache directories (`dist/`, `build/`, `target/`) while skipping collapsed third-party dependency trees (`node_modules/`, `.venv/`, `venv/`, `Pods/`, etc.) so package fixtures never cause false blockers or massive traversals. `finish` locks the worktree index through staging and commit, comparing the staged tree with that preview before committing. Older snapshots without a preview or snapshots sealed with `can_finish: false` require explicit resolution plus a fresh snapshot and confirmation.
 - **Closing options** — Only `can_finish: true` recommends committing and removing the temporary worktree. Otherwise the card recommends keeping the worktree, lists blockers, omits the commit option, and follows `agent_guidance`. For substantial rewrites or skipped checks, the card also offers [`/agent-review`](../agent-review/README.md).
+
+When `target_prunable_worktree` blocks a port, keep the registration. Reconnect offline storage or confirm the new path before using `git worktree repair <new-path>` for a moved checkout. For an abandoned checkout, run a read-only [`/repo-clean`](../repo-clean/README.md) scan to check for staged work and active operations. Run `sense` again after resolution.
 
 ## Example Output
 

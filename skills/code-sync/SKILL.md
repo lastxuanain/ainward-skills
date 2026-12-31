@@ -9,7 +9,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.2"
+  version: "3.2.3"
 ---
 
 # Code Sync (语义化代码同步与跨分支移植)
@@ -100,8 +100,12 @@ and verification.
      (`"target_git_op_in_progress"`, `"target_prunable_worktree"`)
      (`needs_decision: true`): flag for the decision gate below (never guess
      between local vs. remote, never land into a worktree with an active
-     merge/rebase/cherry-pick/bisect or lock, and ask to clear a stale prunable
-     worktree registration before retrying).
+     merge/rebase/cherry-pick/bisect or lock).
+     For `target_prunable_worktree`, keep the registration and report its path.
+     Suggest reconnecting offline storage or, for a moved checkout, confirming
+     the new path before `git worktree repair <new-path>`. For an abandoned
+     checkout, suggest a read-only `/repo-clean` scan. Never remove the
+     registration to unblock a port. Re-run `sense` after resolution.
    - `planned_temp_worktree_exists` when `mounted_worktree` is `null`, or
      `mounted_is_sync_worktree` is `true`: flag the existing sibling sync
      directory for the user instead of clobbering it (ask whether to reuse a
