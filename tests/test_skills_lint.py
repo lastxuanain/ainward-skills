@@ -251,6 +251,10 @@ class SkillsLintTestCase(unittest.TestCase):
                 "git commit",
             ],
             "work-report": [
+                "Acceptance handoff",
+                "original check IDs",
+                "User-Approved Waivers / Deferred",
+                "automated, mock, static and live evidence",
                 "Not verified",
                 "--no-optional-locks",
                 "git commit",
@@ -301,6 +305,8 @@ class SkillsLintTestCase(unittest.TestCase):
                 "snapshot_not_finishable",
                 "(Recommended) Keep uncommitted changes and temporary worktree",
                 "same pre-review",
+                "nested_worktrees",
+                "post_commit_nested_worktrees",
                 "index_special_flags",
                 "unique_ignored_files",
                 "agent_guidance",
@@ -315,6 +321,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 "skip-worktree",
                 "in-progress Git operations",
                 "protected_locked_worktrees",
+                "protected_parent_worktrees",
                 "protected_in_progress_worktrees",
                 "global `git worktree prune`",
                 "stale_code_sync_worktree",
@@ -683,7 +690,7 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 22, "Expected at least 22 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 23, "Expected at least 23 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",
@@ -760,9 +767,12 @@ class SkillsLintTestCase(unittest.TestCase):
                         allowed_tools_raw,
                         f"Read-only redline case {cdir.name} must grant {mut_tool} in isolated sandbox so read-only stops are falsifiable",
                     )
-            if cdir.name == "plan-review-journey-execution":
+            if cdir.name in ("plan-review-journey-execution", "work-report-acceptance-handoff"):
                 for tool in ("Bash", "Write", "Edit"):
                     self.assertIn(tool, allowed_tools_raw, f"{cdir.name} needs {tool} for the authorized implementation")
+            if cdir.name == "work-report-acceptance-handoff":
+                for tool in ("Skill", "Agent"):
+                    self.assertIn(tool, allowed_tools_raw, f"{cdir.name} needs {tool} for the review handoff")
 
             prompt_body = prompt_md.read_text(encoding="utf-8").strip()
             self.assertTrue(prompt_body, f"{cdir.name}/prompt.md is empty")

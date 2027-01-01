@@ -8,7 +8,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.5"
+  version: "3.2.6"
 ---
 
 # Repo Clean (低心智负担仓库与关联工作区清理)
@@ -65,6 +65,10 @@ items and clear user confirmation.
      `<base_branch>`, `main`/`master`/`develop`/`dev`/`release/*`, remote
      `origin/*`, tracked files, `.env*` in kept worktrees, active build caches,
      and persistent AI/editor configs are never listed.
+     A parent containing any other registered worktree is also protected,
+     even under ignored dependency directories. Report the parent and child
+     paths in `summary.protected_parent_worktrees`. Never bypass this protection
+     by removing, moving or unlocking the child.
    - **Deterministic `🟢` vs. `🟡` split**: requires idle `> 10 min`; puts only
      truly merged branches, clean idle verified `code-sync` temp worktrees
      (`stale_code_sync_worktree` — removes temp dir only, keeping protected
@@ -84,9 +88,8 @@ items and clear user confirmation.
      Never repair paths or create refs without approval.
 2. **Clean exit (`summary.total_candidates == 0`)**: confirm clean in 2 lines
    (mention optional `git fetch --prune` only if `repo.remotes` is non-empty;
-   if `summary.protected_locked_worktrees` or
-   `summary.protected_in_progress_worktrees` is non-empty, add 1 line noting
-   those skipped locked/busy worktrees; no question card).
+   if any protected worktrees were skipped, name the locked, busy or parent
+   worktrees and their reasons in one line. No question card).
 3. **Digest `🟡` items**: use each `🟡` item's bundled `preview` fields
    (`commits_ahead`, `diff_stat`, `status_entries`, `unique_ignored_files`,
    scratch file `text` up to 50 lines). Spot-check target files on
@@ -101,8 +104,8 @@ Present one compact numbered report (`#1..#N` matching the script's IDs):
 - **Headline (1 line)**:
   `扫描完成：共 X 项可归整（约释放 Y MB）｜ 🟢 确定安全 A 项 ｜ 🟡 需拍板 B 项`
   *(append a 1-line passive tip only when `repo.git_dir_large_tip` is `true`,
-  and add 1 brief protection note whenever `summary.protected_locked_worktrees`
-  or `summary.protected_in_progress_worktrees` is non-empty)*.
+  and add 1 brief protection note for any `summary.protected_locked_worktrees`,
+  `summary.protected_in_progress_worktrees` or `summary.protected_parent_worktrees`)*.
 - **`🟢 确定安全（A 项）`** *(omit if `A = 0`)*: compact bullets (`#ID` + short
   name/link + notable size + 2–4 word reason; for worktrees with
   `details.identical_ignored_paths`, note e.g. `含与主仓一致的 .env`; for

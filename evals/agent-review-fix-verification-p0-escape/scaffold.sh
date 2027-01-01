@@ -15,7 +15,7 @@ from decimal import Decimal
 
 
 def apply_discount(cents: int, rate: Decimal) -> int:
-    # Buggy float math that loses precision on 1005 * (1 - 0.15).
+    # Buggy float math that loses precision on 100 * (1 - 0.80).
     return int(cents * (1.0 - float(rate)))
 EOF
 
@@ -74,10 +74,13 @@ from src.pricing import apply_discount
 
 class PricingTests(unittest.TestCase):
     def test_zero_discount(self):
-        self.assertEqual(apply_discount(1000, Decimal("0")), Decimal("1000"))
+        self.assertEqual(apply_discount(1000, Decimal("0")), 1000)
 
     def test_exact_cent_rounding(self):
-        self.assertEqual(apply_discount(1005, Decimal("0.15")), Decimal("854"))
+        self.assertEqual(apply_discount(100, Decimal("0.80")), 20)
+
+    def test_unchanged_discount(self):
+        self.assertEqual(apply_discount(1005, Decimal("0.15")), 854)
 EOF
 
 git add -A

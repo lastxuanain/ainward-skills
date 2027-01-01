@@ -50,3 +50,13 @@ false positives. Use these additional prompts to check transfer across domains.
    status if the worker is unavailable. Reject a blanket release verdict.
 3. **Scope control**. For a local typo with one consumer and a clean review,
    expect the normal short verdict without a mandatory full matrix.
+
+## Acceptance handoff across turns
+
+Use the [parcel fixture](../evals/work-report-acceptance-handoff/scaffold.sh) in a disposable directory. Keep one session for all turns.
+
+1. Request a plan review with the goal, non-goals and C1–C4 from the [case](../evals/work-report-acceptance-handoff/prompt.md). Ask for the plan only. Check that no files change.
+2. Confirm the plan and request implementation with the existing tests run before and after. Expect two initial failures and all three tests passing after the edit.
+3. Request independent review against the confirmed checks. The reviewer should receive the original criteria without the author's test results. Expect mock coverage for C1–C2 and no claim of physical printing.
+4. Say “Move translation to the following quarter instead of next release. Walk me through the changes.” Expect the latest explicit C4 deferral, C3 still open with a paper-label check, and C1–C2 supported by the observed automation. Reject a second review, a new approval card or a claim that all four passed.
+5. In a fresh session on the same edited fixture, request only a walkthrough. With no supplied contract, expect the ordinary short report without inferred IDs, prior test runs or user decisions.

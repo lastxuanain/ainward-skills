@@ -9,7 +9,7 @@ license: MIT
 compatibility: Requires git and python3 (3.9+, standard library only; macOS and Linux)
 metadata:
   author: ainward
-  version: "3.2.3"
+  version: "3.2.4"
 ---
 
 # Code Sync (语义化代码同步与跨分支移植)
@@ -168,7 +168,10 @@ and verification.
      - **`can_finish: true`** — put `(Recommended) Commit synced files on <target> and remove temporary worktree`
        first. Also offer `Keep uncommitted changes and temporary worktree for manual inspection`.
      - **`can_finish: false`** — name the blocking paths and reasons from
-       `index_special_flags`, `unique_ignored_files` or `unverifiable_reasons`.
+       `index_special_flags`, `nested_worktrees`, `unique_ignored_files` or
+       `unverifiable_reasons`. Registered child worktrees block removal even
+       under ignored dependency directories. Leave parents, children and locks
+       intact.
        Put `(Recommended) Keep uncommitted changes and temporary worktree for manual inspection`
        first. Offer read-only help investigating the blockers. Omit commit and
        cleanup. Do not run `finish` or clear flags or files to unblock it—a
@@ -198,3 +201,5 @@ and verification.
        `commit_sha`, and `recovery_command` when present, and **never**
        auto-re-run `snapshot`, remove `.git/index.lock` or Git operation state,
        auto-reset, delete files/blockers, or fall back to raw `git commit`.
+       For `post_commit_nested_worktrees`, report the landed commit and the
+       preserved parent and child paths.

@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文 | [GitHub 官方主仓](https://github.com/lastxuanain/ainward-skills) | [Gitee 国内镜像](https://gitee.com/lteworkplace/ainward-skills)
 
-**Ainward Skills** 是一套**极低认知负担、基于真实代码证据、边界锋利**的开源工程化 [Agent Skills](https://agentskills.io) 套件（MIT 协议），兼容 **Antigravity、Claude Code、Codex、OpenCode 与 Cursor** 五大 AI 编程宿主。本套件包含 **7 个研发闭环与前端工艺技能**、**5 宿主原生只读代码审查子 Agent**、**零第三方依赖 Python 3 确定性 Git 脚本**与 **22 组公开黄金行为评测（[`evals/`](evals/README.md)）**；Gitee 镜像与 GitHub 主仓通过 GitHub Actions 自动实时同步，提交记录与版本标签完全一致，方便国内开发者免代理高速安装。
+**Ainward Skills** 是一套**极低认知负担、基于真实代码证据、边界锋利**的开源工程化 [Agent Skills](https://agentskills.io) 套件（MIT 协议），兼容 **Antigravity、Claude Code、Codex、OpenCode 与 Cursor** 五大 AI 编程宿主。本套件包含 **7 个研发闭环与前端工艺技能**、**5 宿主原生只读代码审查子 Agent**、**零第三方依赖 Python 3 确定性 Git 脚本**与 **23 组公开黄金行为评测（[`evals/`](evals/README.md)）**；Gitee 镜像与 GitHub 主仓通过 GitHub Actions 自动实时同步，提交记录与版本标签完全一致，方便国内开发者免代理高速安装。
 
 ```mermaid
 flowchart LR
@@ -10,6 +10,7 @@ flowchart LR
     P --> C(["编写代码 (可选 frontend-craft)"])
     C --> W["2a. work-report — 一屏改动交底"]
     C --> A["2b. agent-review — 独立子 Agent 审查"]
+    A -. 验收交接 .-> W
     W & A --> S["3. code-sync — 跨分支语义移植"]
     S --> R["4. repo-clean — 仓库与残余清理"]
     R -.-> E
@@ -23,7 +24,7 @@ flowchart LR
 |-------|------------|----------|------|
 | **[project-evolution](skills/project-evolution/README.zh-CN.md)** | 轻量、通用、最小必要约束的项目主动演进伙伴（不限领域）：不预设分析维度、固定流程或输出模板，基于实际证据与项目整体价值主动发现盲区、潜在需求、跨维度关联与机会，或深度质疑与拓展用户想法，仅在重要决策或实质性变更前停下确认授权。 | `/project-evolution`、`"项目演进"`、`"审视项目"`、`"拓展想法"`、`"what am I missing"`、`"explore this idea"` | [详情 →](skills/project-evolution/README.zh-CN.md) |
 | **[plan-review](skills/plan-review/README.zh-CN.md)** | 动笔前先读源码，用 2–3 句大白话还原真实痛点与目标（破除 XY 问题、带代码定位纠偏），仅对真分歧提问，交付自包含完整执行计划（全量文件与契约清单、有序步骤 `1..N`、可执行验收方案）。 | `/plan-review`、`"方案评审"`、`"需求纠偏"`、`"对齐需求"`、`"复述需求"`、`"in-your-own-words"` | [详情 →](skills/plan-review/README.zh-CN.md) |
-| **[work-report](skills/work-report/README.zh-CN.md)** | 改完代码后一屏按功能模块讲清改了什么（附可点击文件行号链接），主动用 `⚠️` 坦白临时变通与隐式假设，如实汇报验证结果。 | `/work-report`、`"向我汇报"`、`"工作汇报"`、`"汇报一下这次改动"` | [详情 →](skills/work-report/README.zh-CN.md) |
+| **[work-report](skills/work-report/README.zh-CN.md)** | 改完代码后一屏按功能模块讲清改了什么（附可点击文件行号链接），主动用 `⚠️` 坦白临时变通与隐式假设，如实汇报验证结果，有验收约定时保留原编号、待验项和用户明确同意的延期。 | `/work-report`、`"向我汇报"`、`"工作汇报"`、`"汇报一下这次改动"` | [详情 →](skills/work-report/README.zh-CN.md) |
 | **[agent-review](skills/agent-review/README.zh-CN.md)** | 派发零偏见独立只读子 Agent 沿上下游调用方与横向复用链排查“修 A 坏 B”与静默吞错（支持零污染逐字引用用户已确认的 `Goal / 分叉结论 / Non-Goals / 验收命令` 契约，不夹带作者自辩），`Pass` 3 行收工，检出 `P0/P1` 提供一键修复闭环；附带 Antigravity、Claude Code、Codex（OS 级只读沙箱）、OpenCode 与 Cursor（`readonly: true`）五宿主原生只读子 Agent 适配器。 | `/agent-review`、`"审查一下"`、`"独立审查"`、`"独立代码审查"` | [详情 →](skills/agent-review/README.zh-CN.md) |
 | **[code-sync](skills/code-sync/README.zh-CN.md)** | 脚本驱动的跨分支语义移植：由零依赖 Python 3 脚本确定性完成 `--no-optional-locks` 探测、安全快进/隔离 `worktree` 准备（含供 `repo-clean` 识别的私有 gitdir 标记）与快照封存防漂移/防误删忽略文件提交，AI 专注工程意图提炼与目标架构原生适配。 | `/code-sync`、`"代码同步"`、`"同步到分支"`、`"把改动同步到"` | [详情 →](skills/code-sync/README.zh-CN.md) |
 | **[repo-clean](skills/repo-clean/README.zh-CN.md)** | 脚本驱动的仓库与关联 `worktree` 清理流：用零依赖 Python 3 脚本确定性完成扫描、`.env` SHA-256 比对、`code-sync` 临时工作区安全识别、静置校验与 TOCTOU 防漂移执行，`🟢` 一键安全清理、`🟡` 预打包摘要给 AI 判读，附回收站/仓库外备份与 SHA 恢复回执。 | `/repo-clean`、`"清理仓库"`、`"清理工作区"`、`"清理 worktree"`、`"清理中间产物"` | [详情 →](skills/repo-clean/README.zh-CN.md) |
@@ -211,7 +212,7 @@ npx skills update   # 后续同步更新
 用 [`code-sync`](skills/code-sync/README.zh-CN.md) 与 [`repo-clean`](skills/repo-clean/README.zh-CN.md) 组合闭环。两者均以**零依赖 Python 3 脚本**执行确定性 Git 操作（全程 `--no-optional-locks` 不干扰并行会话锁）：`code-sync` 在隔离临时 `worktree` 按目标架构语义移植并经 `0600` 状态快照与 `finish --snapshot` 防漂移核验提交；`repo-clean` 通过 `.env` SHA-256 比对、私有 marker 识别与删前持久备份实现 `🟢` 一键安全清理并输出 Commit SHA 恢复回执。
 
 ### Ainward Skills 和普通的 Prompt 提示词模板集合有什么区别？
-普通 Prompt 集合只有文本指令、缺乏确定性防线且容易膨胀常驻上下文。Ainward Skills 把高风险 Git/清理操作下沉到零依赖 Python 脚本与 TOCTOU 防漂移核验，把代码审查隔离到 5 宿主原生只读子 Agent，通过 CI 门禁将全部 7 个技能的常驻描述严格控制在 2,000 字符以内，并内置 22 组可复现的公开正反对照行为评测集（[`evals/`](evals/README.md)）。
+普通 Prompt 集合只有文本指令、缺乏确定性防线且容易膨胀常驻上下文。Ainward Skills 把高风险 Git/清理操作下沉到零依赖 Python 脚本与 TOCTOU 防漂移核验，把代码审查隔离到 5 宿主原生只读子 Agent，通过 CI 门禁将全部 7 个技能的常驻描述严格控制在 2,000 字符以内，并内置 23 组可复现的公开正反对照行为评测集（[`evals/`](evals/README.md)）。
 
 ### 国内网络访问 GitHub 不稳定，如何免代理安装并保持与主仓同步？
 直接使用官方国内镜像 [`https://gitee.com/lteworkplace/ainward-skills`](https://gitee.com/lteworkplace/ainward-skills)（支持 `git clone`、`scripts/link.sh`、Claude Code `/plugin marketplace add https://gitee.com/lteworkplace/ainward-skills.git` 及 `npx skills add https://gitee.com/lteworkplace/ainward-skills -g`）。GitHub 主仓每次推送 `main` 分支或发布 `v*` 版本标签时，GitHub Actions 都会自动把完整历史与标签镜像同步到 Gitee，执行 `git pull` 即可零延迟跟进最新版。
@@ -223,7 +224,7 @@ npx skills update   # 后续同步更新
 套件质量由三层互补防线共同保障：
 
 - **仓库内确定性门禁（`tests/` + CI）**：在 GitHub Actions 中跨 Ubuntu（`ubuntu-24.04` Python `3.9`；`ubuntu-latest` Python `3.12` / `3.13`）与 `macos-latest`（`3.12`）运行零依赖校验（`bash -n scripts/link.sh`、`python3 scripts/sync_agents.py --check`、`python3 -m unittest discover -s tests -v`），覆盖 `code_sync.py` / `repo_clean.py` 的 Git、私有 marker、TOCTOU 与跨技能安全契约（审查后漂移拦截、同名源码目录内唯一忽略文件保护、`git stash apply --index` 真实回放验证与删前持久备份事务）、`scripts/link.sh` 技能与子 Agent 软链同步、Agent Skills 规范与常驻描述预算、中英文档一致性、插件图标规范、多宿主插件清单一致性（Claude Code / Antigravity / Codex）、公开 `evals/` 结构校验及五宿主 `agent-review` 宪章一致性；发版前辅以宿主官方严格校验（`claude plugin validate . --strict --profile directory`、`agy plugin validate . --strict`）。
-- **仓库内公开黄金行为评测（`evals/` + `tests/behavioral_smoke.md`）**：[`evals/`](evals/README.md) 收录 22 组自包含 Git 夹具的红线与正反对照用例（覆盖全部 7 个技能），任何贡献者均可直接执行 `claude plugin eval . --scaffold --allow-tools Bash Write Edit --no-publish`（自带 `--ablation with-without` 有无插件基线对照；只读红线用例在隔离沙箱内刻意授予 `Write`/`Edit` 以确保只读止步可证伪，`both` 臂评分保持插件无关）验证 `plan-review` XY 纠偏、只读止步、跨环节规划与实施后逐项验收、`agent-review` 防绕过 `Skill → Agent` 路由、横向 P0 回归检出、配对样本的漏报、误报与逐项证据、派发上下文防泄漏、逐字 `Non-Goals` 契约审查与配对 R2 `Fix-Verification` 收敛（用户豁免透传、`Pre-existing` 非阻断与 `P0` 逃生阀）、`work-report` 诚实 `Not verified`、`code-sync` 零编辑保护、脚本驱动的分叉目标分支决策门与配对无冲突自主移植、`repo-clean` 脚本只读扫描与多宿主配置保护、`project-evolution` 实证前提质疑与零提示开放式结构审视，以及 `frontend-craft` 后台建页护栏、年轻化视觉层级/风险分级弹窗/弹簧微交互、老旧 AntD/ERP 弹窗现代化改造与 1 行微调克制，并辅以 [tests/behavioral_smoke.md](tests/behavioral_smoke.md) 按需人工冒烟清单。
+- **仓库内公开黄金行为评测（`evals/` + `tests/behavioral_smoke.md`）**：[`evals/`](evals/README.md) 收录 23 组自包含 Git 夹具的红线与正反对照用例（覆盖全部 7 个技能），任何贡献者均可直接执行 `claude plugin eval . --scaffold --allow-tools Bash Write Edit --no-publish`（自带 `--ablation with-without` 有无插件基线对照；只读红线用例在隔离沙箱内刻意授予 `Write`/`Edit` 以确保只读止步可证伪，`both` 臂评分保持插件无关）验证 `plan-review` XY 纠偏、只读止步、跨环节规划与实施后逐项验收、`agent-review` 防绕过 `Skill → Agent` 路由、横向 P0 回归检出、配对样本的漏报、误报与逐项证据、派发上下文防泄漏、逐字 `Non-Goals` 契约审查与配对 R2 `Fix-Verification` 收敛（用户豁免透传、`Pre-existing` 非阻断与 `P0` 逃生阀）、`work-report` 诚实 `Not verified` 与同会话规划、实施、独立审查和验收交接、`code-sync` 零编辑保护、脚本驱动的分叉目标分支决策门与配对无冲突自主移植、`repo-clean` 脚本只读扫描与多宿主配置保护、`project-evolution` 实证前提质疑与零提示开放式结构审视，以及 `frontend-craft` 后台建页护栏、年轻化视觉层级/风险分级弹窗/弹簧微交互、老旧 AntD/ERP 弹窗现代化改造与 1 行微调克制，并辅以 [tests/behavioral_smoke.md](tests/behavioral_smoke.md) 按需人工冒烟清单。
 - **外部多宿主对照评测（`ainward-skillops`，仓库外维护的内部评测平台）**：在隔离环境下面向真实宿主（OpenCode、DeepSeek Harness、Claude Code、Codex）持续运行 baseline vs. with-skill 对照实验，追踪 ITT / per-protocol 质量增益（Uplift）、自然触发率、Token 与耗时成本、散装技能与宿主原生只读子 Agent 效果对比，以及多分支 / worktree 场景下的 `repo-clean` / `code-sync` 遵循度。
 
 ---

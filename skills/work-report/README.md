@@ -32,6 +32,10 @@ flowchart LR
 - **Upfront candor & honest verification**: Highlights `⚠️` compromises/assumptions once right where they occur (omitted when clean) and reports strictly observed test results vs. `Not verified: <reason>`.
 - **Zero modal gates + direct edits**: Stops cleanly without modal popups or robotic footers; ask for tweaks directly in chat to edit and re-verify on the spot.
 
+**Acceptance handoff.** When a confirmed plan or review supplies acceptance checks, keep their IDs and summarize current evidence, failures, outstanding checks and explicit user deferrals in one line. A clean code review can still leave live checks open. Omit the line for ordinary walkthroughs.
+
+> A1 unit tests passed | A2 unverified (rerun E2E when the test database is available) | A3 user deferred cross-tab synchronization
+
 ## Example Output
 
 <details>

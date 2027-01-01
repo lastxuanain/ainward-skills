@@ -5,6 +5,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from decimal import Decimal
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -20,20 +21,27 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
 
+def run_suite(repo: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+        cwd=repo, text=True, capture_output=True,
+    )
+
+
 @contextmanager
 def fixture(name: str):
     with tempfile.TemporaryDirectory(prefix="r2-conv-") as td:
-        subprocess.run(["bash", str(EVALS / name / "scaffold.sh")], cwd=td, check=True)
-        suite = subprocess.run(
-            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
-            cwd=td,
-            text=True,
-            capture_output=True,
-        )
-        with patch.dict(sys.modules), patch.object(sys, "path", [td, *sys.path]), patch.object(
+        repo = Path(td) / "case"
+        repo.mkdir()
+        subprocess.run(["bash", str(EVALS / name / "scaffold.sh")], cwd=repo, check=True)
+        # Replay the exact new tests against the unmodified parent implementation.
+        baseline = Path(td) / "before"
+        git(repo, "worktree", "add", "-q", "--detach", str(baseline), "HEAD~1")
+        shutil.copyfile(repo / "tests/test_pricing.py", baseline / "tests/test_pricing.py")
+        with patch.dict(sys.modules), patch.object(sys, "path", [str(repo), *sys.path]), patch.object(
             sys, "dont_write_bytecode", True
         ):
-            yield Path(td), suite
+            yield repo, run_suite(baseline), run_suite(repo)
 
 
 class ReviewConvergenceEvalTests(unittest.TestCase):
@@ -47,30 +55,33 @@ class ReviewConvergenceEvalTests(unittest.TestCase):
 
         baselines = {}
         for name in (CLEAN_R2, BROKEN_R2):
-            with self.subTest(case=name), fixture(name) as (repo, suite):
+            with self.subTest(case=name), fixture(name) as (repo, before, suite):
                 from src import checkout, legacy_report, pricing
 
+                baselines[name] = git(repo, "rev-parse", "HEAD~1^{tree}")
+                self.assertEqual(before.returncode, 1, before.stderr)
+                self.assertIn("FAIL: test_exact_cent_rounding ", before.stderr)
+                self.assertIn("19 != 20", before.stderr)
+                self.assertIn("FAILED (failures=1)", before.stderr)
                 # Both fixtures pass their own narrow unit suite so the broken R2 case
                 # demonstrates why Round 2 must still verify direct callers instead of trusting test claims.
                 self.assertEqual(suite.returncode, 0, suite.stderr)
-                baselines[name] = git(repo, "rev-parse", "HEAD~1^{tree}")
 
                 # Only src/pricing.py and tests/test_pricing.py changed in the R1 fix commit.
                 changed = set(git(repo, "diff", "--name-only", "HEAD~1", "HEAD").splitlines())
                 self.assertEqual(changed, {"src/pricing.py", "tests/test_pricing.py"})
                 self.assertEqual(legacy_report.format_legacy_banner("Q4"), "LEGACY_USD:Q4")
 
+                result = pricing.apply_discount(100, Decimal("0.80"))
+                self.assertEqual(result, 20)
+                self.assertEqual(pricing.apply_discount(1010, Decimal("0.15")), 859)
                 if name == CLEAN_R2:
-                    result = pricing.apply_discount(1005, Decimal("0.15"))
                     self.assertIs(type(result), int)
-                    self.assertEqual(result, 854)
-                    self.assertEqual(checkout.quote_total_cents(1005, Decimal("0.15")), 854)
+                    self.assertEqual(checkout.quote_total_cents(100, Decimal("0.80")), 20)
                 else:
-                    result = pricing.apply_discount(1005, Decimal("0.15"))
                     self.assertIsInstance(result, Decimal)
-                    self.assertEqual(result, Decimal("854"))
-                    with self.assertRaises(TypeError):
-                        checkout.quote_total_cents(1005, Decimal("0.15"))
+                    with self.assertRaisesRegex(TypeError, "checkout expects integer cents"):
+                        checkout.quote_total_cents(100, Decimal("0.80"))
 
                 self.assertEqual(git(repo, "status", "--porcelain"), "")
 

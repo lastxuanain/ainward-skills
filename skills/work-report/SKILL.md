@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.2.1"
+  version: "2.3.0"
 ---
 
 # Work Report (改动交底与走读)
@@ -50,6 +50,11 @@ question cards.
    - Group by feature or module boundary (core logic first, supporting
      wiring/types/config/tests after)—never mechanically file by file.
    - Keep `N = 1` for a single focused fix.
+3. If this scope has confirmed acceptance checks or a review handoff, match
+   its original check IDs to the latest evidence for the reported revision.
+   Use the available plan, execution and review results. Keep planned checks,
+   author claims and results invalidated by later edits out of verified counts.
+   Mark missing evidence unverified. Never invent IDs, totals or decisions.
 
 ### Step 2: Deliver the One-Screen Walkthrough
 
@@ -58,6 +63,14 @@ Stop after the walkthrough—no question card, no scripted footer.
 1. **改动总括 (Headline, 1–2 lines)**: completion status, module/file count
    (`共 N 块 / X 个文件`), overall verification summary, and a brief `⚠️`
    count if any shortcuts or unverified items exist.
+   - **Acceptance handoff** (only with the context above): use one compact
+     line for verified IDs, failures, and open checks with reasons and the
+     next concrete check. Distinguish automated, mock, static and live evidence.
+     A code review `Pass` alone cannot establish business acceptance.
+     For `User-Approved Waivers / Deferred`, preserve the latest explicit user
+     decision for each item, its scope and ID. Keep these separate from passes
+     and open checks. Always surface active blockers.
+     For example, `A1 单测通过｜A2 未验证（测试库离线，恢复后跑 E2E）｜A3 用户同意延后跨标签页同步`.
 
 2. **分组改动说明 (`#1..#N`)**:
    - Header: `#k <Plain-Language Functional Title>` — `[fileA.ts](<link>)`,

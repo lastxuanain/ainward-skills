@@ -170,6 +170,18 @@ def is_subpath(child: str, parent: str) -> bool:
     return child_norm == parent_norm or child_norm.startswith(parent_norm + os.sep)
 
 
+def nested_worktree_paths(parent: str, worktrees: Sequence[Dict[str, Any]]) -> List[str]:
+    """Find registered descendants even under ignored directories. Never block on an ancestor."""
+    children = []
+    for wt in worktrees:
+        # Retain the registered path too, in case a checkout moved or a symlink changed.
+        for path in (wt["path"], os.path.normpath(wt["raw_path"])):
+            if path != parent and is_subpath(path, parent):
+                children.append(path)
+                break
+    return sorted(children)
+
+
 def resolve_worktree_git_dir(wt_path: str) -> Optional[str]:
     proc = run_git(wt_path, ["rev-parse", "--git-dir"])
     if proc.returncode != 0:
@@ -376,10 +388,20 @@ def parse_status_porcelain_z(raw: bytes) -> List[Dict[str, str]]:
 
 
 def parse_worktrees(repo: str) -> List[Dict[str, Any]]:
-    proc = run_git(repo, ["worktree", "list", "--porcelain"], check=True)
+    # NUL framing keeps embedded newlines in paths and lock reasons intact.
+    args = ["worktree", "list", "--porcelain"]
+    proc = run_git(repo, [*args, "-z"], binary=True)
+    separator = b"\0"
+    if proc.returncode == 129:  # Older Git without worktree list -z.
+        proc = run_git(repo, args, binary=True)
+        separator = b"\n"
+    if proc.returncode or not proc.stdout.startswith(b"worktree "):
+        message = "Cannot list registered worktrees: " + os.fsdecode(proc.stderr).strip()
+        raise CodeSyncError(message, error_code="git_failed")
     worktrees: List[Dict[str, Any]] = []
     cur: Dict[str, Any] = {}
-    for line in proc.stdout.splitlines():
+    for field in proc.stdout.split(separator):
+        line = os.fsdecode(field)
         if not line.strip():
             if cur:
                 worktrees.append(cur)
@@ -1628,6 +1650,7 @@ def cmd_snapshot(
             details={"worktree": wt_real, "in_progress_ops": post_preview_ops},
         )
     ignored_info = inspect_worktree_ignored_files(wt_real, ignored_paths, get_reference_worktrees(ctx, wt_real))
+    children = nested_worktree_paths(wt_real, parse_worktrees(ctx["active_worktree"]))
 
     now = time.time()
     default_temp_repo_hash: Optional[str] = None
@@ -1642,7 +1665,8 @@ def cmd_snapshot(
     unique_ignored_paths = [x["path"] for x in ignored_info["unique_ignored"]]
     identical_ignored_paths = [x["path"] for x in ignored_info["identical_ignored"]]
     can_finish = (
-        len(unique_ignored_paths) == 0
+        not children
+        and len(unique_ignored_paths) == 0
         and not ignored_info["unverifiable_ignored"]
         and len(index_special_flags) == 0
     )
@@ -1668,6 +1692,7 @@ def cmd_snapshot(
         "file_digests": file_digests,
         "cached_diff_sha256": cached_diff_sha256,
         "index_special_flags": index_special_flags,
+        "nested_worktrees": children,
         "unique_ignored_files": unique_ignored_paths,
         "identical_ignored_files": identical_ignored_paths,
         "unverifiable_ignored": ignored_info["unverifiable_ignored"],
@@ -1737,6 +1762,28 @@ def load_finish_snapshot(snapshot_path: str) -> Dict[str, Any]:
     return snap
 
 
+def check_no_nested_worktrees(
+    repo: str, wt: str, *, commit_sha: Optional[str] = None, committed_files: Optional[List[str]] = None,
+) -> None:
+    """A hook or a parallel session can register a child after the snapshot."""
+    details: Dict[str, Any] = {"worktree": wt}
+    if commit_sha:
+        details.update(commit_sha=commit_sha, committed_files=committed_files)
+    try:
+        children = nested_worktree_paths(wt, parse_worktrees(repo))
+    except (OSError, CodeSyncError) as exc:
+        raise CodeSyncError(
+            f"Cannot verify registered worktrees, preserving '{wt}': {exc}",
+            error_code="worktree_remove_failed" if commit_sha else "git_failed", details=details,
+        ) from exc
+    if children:
+        raise CodeSyncError(
+            f"Preserving '{wt}' because it contains registered worktrees: " + ", ".join(children),
+            error_code="post_commit_nested_worktrees" if commit_sha else "nested_worktrees",
+            details={**details, "nested_worktrees": children},
+        )
+
+
 def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
     if not message.strip():
         raise CodeSyncError("Commit message must not be empty", error_code="empty_message")
@@ -1751,6 +1798,7 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
                 "snapshot_path": os.path.abspath(snapshot_path),
                 "worktree": snap["worktree"],
                 "index_special_flags": snap.get("index_special_flags", []),
+                "nested_worktrees": snap.get("nested_worktrees", []),
                 "unique_ignored_files": snap.get("unique_ignored_files", []),
                 "unverifiable_ignored": snap.get("unverifiable_ignored", False),
                 "unverifiable_reasons": snap.get("unverifiable_reasons", []),
@@ -1820,6 +1868,7 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
 
     requested_files = parse_allowlist_paths(wt_real, snap["files"])
 
+    check_no_nested_worktrees(repo, wt_real)
     # Refuse BEFORE staging/committing if another Git operation or lock is active in the temp worktree.
     live_in_progress_ops = detect_in_progress_git_ops(wt_real, include_index_lock=True)
     if live_in_progress_ops:
@@ -1916,6 +1965,7 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
             raise CodeSyncError("Temp worktree branch changed while staging", error_code="branch_drifted")
         if run_git(wt_real, ["rev-parse", "--verify", "HEAD"], check=True).stdout.strip() != expected_head:
             raise CodeSyncError("Temp worktree HEAD changed while staging", error_code="head_drifted")
+        check_no_nested_worktrees(repo, wt_real)
         locked_in_progress_ops = detect_in_progress_git_ops(wt_real, include_index_lock=False)
         if locked_in_progress_ops:
             raise CodeSyncError(
@@ -2090,6 +2140,7 @@ def cmd_finish(snapshot_path: str, message: str) -> Dict[str, Any]:
         )
 
     # Remove ONLY this temp worktree cleanly (never --force, never global `worktree prune`).
+    check_no_nested_worktrees(repo, wt_real, commit_sha=commit_sha, committed_files=actual_committed_files)
     rm_proc = run_git(repo, ["worktree", "remove", wt_real])
     if rm_proc.returncode != 0:
         raise CodeSyncError(
@@ -2211,6 +2262,7 @@ def agent_guidance_for_error(error_code: str, details: Optional[Dict[str, Any]] 
         "post_commit_unique_ignored_files",
         "post_commit_unverifiable_ignored_files",
         "post_commit_git_op_in_progress",
+        "post_commit_nested_worktrees",
         "worktree_remove_failed",
     }:
         return (
@@ -2226,6 +2278,7 @@ def agent_guidance_for_error(error_code: str, details: Optional[Dict[str, Any]] 
         "worktree_drifted",
         "index_special_flags",
         "ignored_files_in_allowlist",
+        "nested_worktrees",
         "unique_ignored_files",
         "unverifiable_ignored_files",
         "unexpected_dirty_files",

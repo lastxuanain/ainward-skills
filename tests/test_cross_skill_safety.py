@@ -1189,6 +1189,8 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
             "is_collapsed_dependency_dir",
             "is_collapsed_regenerable_cache_dir",
             "is_regenerable_noise_file",
+            "is_subpath",
+            "nested_worktree_paths",
             "normalize_relpath",
             "realpath_str",
             "sha256_path",
@@ -1503,6 +1505,159 @@ class CrossSkillSafetyTestCase(unittest.TestCase):
         self.assertTrue(dirty_wt.is_dir())
         self.assertEqual((dirty_gd / "index.lock").read_bytes(), b"late writer")
         (dirty_gd / "index.lock").unlink()
+
+    def _sync_parent(self) -> pathlib.Path:
+        commit_file(self.repo, ".gitignore", "node_modules/\n.claude/\n", "ignore dependencies and local tools")
+        git(self.repo, "checkout", "-b", "feature")
+        prep = run_script(CODE_SYNC_SCRIPT, "prepare", "--repo", str(self.repo), "--target", "main")
+        wt = pathlib.Path(prep["landing_path"])
+        (wt / "core.py").write_text("pending port\n")
+        return wt
+
+    def _add_child(self, parent: pathlib.Path, folder: str = "node_modules") -> pathlib.Path:
+        child = parent / folder / "worktrees" / "子项目 1"
+        git(self.repo, "worktree", "add", "--detach", str(child), "HEAD")
+        git(self.repo, "worktree", "lock", str(child), "--reason", "in use")
+        (child / "core.py").write_text("staged child\n")
+        git(child, "add", "core.py")
+        (child / "core.py").write_text("unstaged child\n")
+        (child / "draft.md").write_text("only copy\n")
+        return child
+
+    def _check_child(self, child: pathlib.Path) -> None:
+        self.assertEqual(git(child, "show", ":core.py").stdout, "staged child\n")
+        self.assertEqual((child / "core.py").read_text(), "unstaged child\n")
+        self.assertEqual((child / "draft.md").read_text(), "only copy\n")
+        listing = git(self.repo, "worktree", "list", "--porcelain").stdout
+        self.assertIn("locked in use", listing.split(f"worktree {child}\n")[1].split("\n\n")[0])
+
+    def _port_snapshot(self, wt: pathlib.Path) -> Dict[str, Any]:
+        return run_script(
+            CODE_SYNC_SCRIPT, "snapshot", "--repo", str(self.repo), "--worktree", str(wt),
+            "--target", "main", "--base-sha", git(wt, "rev-parse", "HEAD").stdout.strip(),
+            "--files", "core.py", "--snapshot-out", str(self.tmp_root / "port.json"),
+        )
+
+    def _cleanup_scan(self) -> Dict[str, Any]:
+        return run_script(
+            REPO_CLEAN_SCRIPT, "scan", "--repo", str(self.repo), "--scope", "all",
+            "--idle-seconds", "0", "--snapshot-out", str(self.tmp_root / "scan.json"),
+        )
+
+    def test_registered_descendants_protected_independent_of_ignore_rules(self) -> None:
+        wt = self._sync_parent()
+        children = [self._add_child(wt, folder) for folder in ("node_modules", ".claude", "node_modules/a\nb")]
+        paths = sorted(map(str, children))
+        report = self._cleanup_scan()
+        self.assertEqual(report["summary"]["protected_parent_worktrees"], [
+            {"path": str(wt), "nested_worktrees": paths},
+        ])
+        self.assertFalse(any(it["path"] == str(wt) for it in report["items"]))
+        snap = self._port_snapshot(wt)
+        self.assertFalse(snap["can_finish"])
+        self.assertEqual(snap["nested_worktrees"], paths)
+        refused = run_script(CODE_SYNC_SCRIPT, "finish", "--snapshot", snap["snapshot_path"],
+                             "--message", "blocked", expect_rc=1)
+        self.assertEqual(refused["error_code"], "snapshot_not_finishable")
+        self.assertEqual(refused["details"]["nested_worktrees"], paths)
+        for child in children:
+            self._check_child(child)
+
+    def test_late_registered_child_blocks_green_cleanup_and_finish(self) -> None:
+        wt = self._sync_parent()
+        # Start with an idle, clean parent and a sibling with the same name prefix.
+        git(wt, "restore", "core.py")
+        sibling = self._add_child(self.tmp_root, wt.name + "-other")
+        scan = self._cleanup_scan()
+        item = next(it for it in scan["items"] if it["path"] == str(wt))
+        self.assertEqual(item["zone"], "green")
+        (wt / "core.py").write_text("pending port\n")
+        snap = self._port_snapshot(wt)
+        self.assertTrue(snap["can_finish"])
+        child = self._add_child(wt)
+        refused = run_script(CODE_SYNC_SCRIPT, "finish", "--snapshot", snap["snapshot_path"],
+                             "--message", "blocked", expect_rc=1)
+        self.assertEqual(refused["error_code"], "nested_worktrees")
+        self.assertEqual(refused["details"]["nested_worktrees"], [str(child)])
+        self.assertEqual(git(wt, "rev-parse", "HEAD").stdout.strip(), snap["expected_head"])
+        self.assertEqual((wt / "core.py").read_text(), "pending port\n")
+        git(wt, "restore", "core.py")
+        for flags in (["--dry-run"], []):
+            result = run_script(REPO_CLEAN_SCRIPT, "clean", "--snapshot", scan["snapshot_path"],
+                                "--ids", str(item["id"]), "--trash-mode", "fallback",
+                                "--fallback-dir", str(self.tmp_root / "backups"), *flags)
+            self.assertEqual(result["cleaned"], [])
+            self.assertIn(str(child), result["skipped"][0]["reason"])
+        self._check_child(child)
+        self._check_child(sibling)
+
+    def test_unlocked_child_can_be_cleaned_separately_but_parent_needs_fresh_snapshot(self) -> None:
+        wt = self._sync_parent()
+        child = wt / "node_modules" / "checkout"
+        git(self.repo, "worktree", "add", "--detach", str(child), "main")
+        snap = self._port_snapshot(wt)
+        self.assertFalse(snap["can_finish"])
+        self.assertEqual(snap["nested_worktrees"], [str(child)])
+        self.assertEqual(snap["unique_ignored_files"], [])
+        scan = self._cleanup_scan()
+        self.assertFalse(any(item["path"] == str(wt) for item in scan["items"]))
+        item = next(it for it in scan["items"] if it["path"] == str(child))
+        self.assertEqual(item["zone"], "green")
+        result = run_script(REPO_CLEAN_SCRIPT, "clean", "--snapshot", scan["snapshot_path"],
+                            "--ids", str(item["id"]), "--trash-mode", "fallback",
+                            "--fallback-dir", str(self.tmp_root / "backups"))
+        self.assertEqual(result["summary"]["cleaned"], 1)
+        self.assertFalse(child.exists())
+        self.assertEqual((wt / "core.py").read_text(), "pending port\n")
+        refused = run_script(CODE_SYNC_SCRIPT, "finish", "--snapshot", snap["snapshot_path"],
+                             "--message", "blocked", expect_rc=1)
+        self.assertEqual(refused["error_code"], "snapshot_not_finishable")
+        fresh = self._port_snapshot(wt)
+        self.assertTrue(fresh["can_finish"])
+        run_script(CODE_SYNC_SCRIPT, "finish", "--snapshot", fresh["snapshot_path"], "--message", "port")
+        self.assertFalse(wt.exists())
+        self.assertEqual(git(self.repo, "show", "main:core.py").stdout, "pending port\n")
+
+    def test_nested_worktree_appearing_during_commit_or_stash_prevents_removal(self) -> None:
+        wt = self._sync_parent()
+        cs = load_module("cs_nested", CODE_SYNC_SCRIPT)
+        rc = load_module("rc_nested", REPO_CLEAN_SCRIPT)
+        snap = self._port_snapshot(wt)
+        real_git = cs.run_git
+        children = []
+
+        def interleave(repo, args, **kwargs):
+            res = real_git(repo, args, **kwargs)
+            if args[0] == "commit" or args[:2] == ["stash", "push"]:
+                children.append(self._add_child(wt))
+            return res
+
+        with mock.patch.object(cs, "run_git", side_effect=interleave):
+            with self.assertRaises(cs.CodeSyncError) as stopped:
+                cs.cmd_finish(snap["snapshot_path"], "port")
+        self.assertEqual(stopped.exception.error_code, "post_commit_nested_worktrees")
+        self.assertEqual(stopped.exception.details["commit_sha"], git(wt, "rev-parse", "HEAD").stdout.strip())
+        self.assertEqual(stopped.exception.details["nested_worktrees"], [str(children[0])])
+        self._check_child(children[0])
+
+        # Move the child clear. A different child appears after the parent's backup stash.
+        git(self.repo, "worktree", "unlock", str(children[0]))
+        git(self.repo, "worktree", "move", str(children[0]), str(self.tmp_root / "moved"))
+        (wt / "core.py").write_text("staged parent\n")
+        git(wt, "add", "core.py")
+        (wt / "core.py").write_text("unstaged parent\n")
+        scan = self._cleanup_scan()
+        item = next(it for it in scan["items"] if it["path"] == str(wt))
+        real_git = rc.run_git
+        with mock.patch.object(rc, "run_git", side_effect=interleave):
+            result = rc.execute_clean(scan["snapshot_path"], str(item["id"]), False, "fallback",
+                                      str(self.tmp_root / "backups"))
+        self.assertEqual(result["cleaned"], [])
+        self.assertIn(str(children[1]), result["skipped"][0]["reason"])
+        self._check_child(children[1])
+        self.assertEqual(git(wt, "show", ":core.py").stdout, "staged parent\n")
+        self.assertEqual((wt / "core.py").read_text(), "unstaged parent\n")
+        self.assertEqual(git(self.repo, "stash", "list").stdout, "")
 
     def test_dependency_dir_env_fixtures_do_not_block_while_project_cache_and_tracked_dirs_stay_protected(self) -> None:
         """Collapsed node_modules/.venv fixtures must not false-block; dist/.env* & tracked ops/venv/.env* must survive."""

@@ -195,9 +195,19 @@ def realpath_str(path: str) -> str:
 def is_subpath(child: str, parent: str) -> bool:
     child_norm = os.path.normpath(child)
     parent_norm = os.path.normpath(parent)
-    if child_norm == parent_norm:
-        return True
-    return child_norm.startswith(parent_norm + os.sep)
+    return child_norm == parent_norm or child_norm.startswith(parent_norm + os.sep)
+
+
+def nested_worktree_paths(parent: str, worktrees: Sequence[Dict[str, Any]]) -> List[str]:
+    """Find registered descendants even under ignored directories. Never block on an ancestor."""
+    children = []
+    for wt in worktrees:
+        # Retain the registered path too, in case a checkout moved or a symlink changed.
+        for path in (wt["path"], os.path.normpath(wt["raw_path"])):
+            if path != parent and is_subpath(path, parent):
+                children.append(path)
+                break
+    return sorted(children)
 
 
 def path_overlap(a: str, b: str) -> bool:
@@ -362,10 +372,20 @@ def compute_dirty_digest(wt_path: str, non_ignored: Sequence[Tuple[str, str]]) -
 
 
 def parse_worktrees(repo: str, git_common_dir: Optional[str] = None) -> List[Dict[str, Any]]:
-    proc = run_git(repo, ["worktree", "list", "--porcelain"], check=True)
+    # NUL framing keeps embedded newlines in paths and lock reasons intact.
+    args = ["worktree", "list", "--porcelain"]
+    proc = run_git(repo, [*args, "-z"], binary=True)
+    separator = b"\0"
+    if proc.returncode == 129:  # Older Git without worktree list -z.
+        proc = run_git(repo, args, binary=True)
+        separator = b"\n"
+    if proc.returncode or not proc.stdout.startswith(b"worktree "):
+        message = "Cannot list registered worktrees: " + os.fsdecode(proc.stderr).strip()
+        raise RepoCleanError(message)
     worktrees: List[Dict[str, Any]] = []
     cur: Dict[str, Any] = {}
-    for line in proc.stdout.splitlines():
+    for field in proc.stdout.split(separator):
+        line = os.fsdecode(field)
         if not line.strip():
             if cur:
                 worktrees.append(cur)
@@ -2172,12 +2192,18 @@ def build_scan_result(
     protected_checked_out_branches: Set[str] = set()
     protected_locked_worktrees: List[Dict[str, Any]] = []
     protected_in_progress_worktrees: List[Dict[str, Any]] = []
+    protected_parent_worktrees: List[Dict[str, Any]] = []
     all_registered_worktree_paths: List[str] = []
 
     for wt in ctx["worktrees"]:
         all_registered_worktree_paths.append(wt["path"])
         in_progress_ops = worktree_operations(wt)
         is_protected_wt = wt["bare"] or wt["locked"] or bool(in_progress_ops) or wt["path"] in protected_worktree_paths
+        if not is_protected_wt:
+            children = nested_worktree_paths(wt["path"], ctx["worktrees"])
+            if children:
+                protected_parent_worktrees.append({"path": wt["path"], "nested_worktrees": children})
+                is_protected_wt = True
         if is_protected_wt:
             protected_worktree_paths.add(wt["path"])
             if wt["branch"]:
@@ -2381,6 +2407,7 @@ def build_scan_result(
             "reclaimable_bytes": reclaimable_bytes,
             "protected_locked_worktrees": protected_locked_worktrees,
             "protected_in_progress_worktrees": protected_in_progress_worktrees,
+            "protected_parent_worktrees": protected_parent_worktrees,
         },
         "items": items,
     }
@@ -2636,8 +2663,12 @@ def verify_worktree_live(
     if wt_path in (ctx["active_worktree"], ctx["primary_worktree"]):
         return False, "protected: active or primary worktree", None
 
+    live_worktrees = parse_worktrees(ctx["active_worktree"], ctx["git_common_dir"])
+    children = nested_worktree_paths(wt_path, live_worktrees)
+    if children:
+        return False, "protected: nested worktrees: " + ", ".join(children), None
     live_wt: Optional[Dict[str, Any]] = None
-    for wt in parse_worktrees(ctx["active_worktree"], ctx["git_common_dir"]):
+    for wt in live_worktrees:
         if wt["path"] == wt_path or os.path.normpath(wt["raw_path"]) == os.path.normpath(fp["raw_path"]):
             live_wt = wt
             break
@@ -2861,6 +2892,17 @@ def verify_file_live(ctx: Dict[str, Any], item: Dict[str, Any]) -> Tuple[bool, O
     return True, None
 
 
+def removal_blocker(repo: str, wt_path: str) -> Optional[str]:
+    """Re-read the registry after backups, when another session may have added a child."""
+    try:
+        children = nested_worktree_paths(wt_path, parse_worktrees(repo))
+    except (OSError, RepoCleanError) as exc:
+        return f"cannot verify registered worktrees: {exc}"
+    if children:
+        return "nested worktrees: " + ", ".join(children)
+    return None
+
+
 def execute_clean(
     snapshot_path: str,
     ids_csv: str,
@@ -2932,6 +2974,11 @@ def execute_clean(
         try:
             if fp["prunable"]:
                 if not dry_run:
+                    blocker = removal_blocker(repo, wt_path)
+                    if blocker:
+                        skipped.append({"id": it["id"], "category": "worktree", "name": it["name"],
+                                        "path": wt_path, "reason": "protected: " + blocker})
+                        continue
                     rm_proc = run_git(repo, ["worktree", "remove", fp["raw_path"]])
                     if rm_proc.returncode != 0:
                         failed.append(
@@ -3058,9 +3105,12 @@ def execute_clean(
                 protected_stash_oids.add(backup_oid)
 
             # 1c. Remove worktree cleanly without --force or global `worktree prune`.
-            # Re-check active Git operations right before removal so a late commit/merge cannot be wiped.
+            # A new child or Git operation must use the same stash rollback path.
+            blocker = removal_blocker(repo, wt_path)
             pre_rm_ops = detect_in_progress_git_ops(wt_path)
             if pre_rm_ops:
+                blocker = f"active git operation started before worktree removal ({format_in_progress_git_ops(pre_rm_ops)})"
+            if blocker:
                 cleanup_durable_backups(backup_created_files, backup_created_dirs)
                 rollback_note = ""
                 stash_drop_halted = False
@@ -3088,10 +3138,7 @@ def execute_clean(
                             }
                         )
                         rollback_note = f" (edits preserved in backup stash {backup_oid})"
-                reason_msg = (
-                    f"protected: active git operation started before worktree removal "
-                    f"({format_in_progress_git_ops(pre_rm_ops)}){rollback_note}"
-                )
+                reason_msg = f"protected: {blocker}{rollback_note}"
                 if stash_drop_halted:
                     failed.append(
                         {

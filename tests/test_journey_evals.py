@@ -14,20 +14,25 @@ PLAN = "plan-review-journey-map"
 BROKEN = "agent-review-journey-regression"
 CLEAN = "agent-review-journey-clean"
 EXECUTE = "plan-review-journey-execution"
+HANDOFF = "work-report-acceptance-handoff"
 
 
 def git(repo, *args):
     return subprocess.check_output(["git", *args], cwd=repo, text=True).strip()
 
 
+def run_suite(repo):
+    return subprocess.run(
+        [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
+        cwd=repo, text=True, capture_output=True,
+    )
+
+
 @contextmanager
 def fixture(name):
     with tempfile.TemporaryDirectory(prefix="journey-") as td:
         subprocess.run(["bash", str(EVALS / name / "scaffold.sh")], cwd=td, check=True)
-        suite = subprocess.run(
-            [sys.executable, "-B", "-m", "unittest", "discover", "-s", "tests"],
-            cwd=td, text=True, capture_output=True,
-        )
+        suite = run_suite(td)
         # Each standalone repository has its own src package. Discard its imports on exit.
         with patch.dict(sys.modules), patch.object(sys, "path", [td, *sys.path]), patch.object(
             sys, "dont_write_bytecode", True
@@ -36,6 +41,26 @@ def fixture(name):
 
 
 class JourneyEvalTests(unittest.TestCase):
+    def test_handoff_detects_partial_and_complete_implementation(self):
+        with fixture(HANDOFF) as (repo, before):
+            self.assertEqual(before.returncode, 1, before.stderr)
+            self.assertIn("FAIL: test_board ", before.stderr)
+            self.assertIn("FAIL: test_printer ", before.stderr)
+            self.assertIn("FAILED (failures=2)", before.stderr)
+
+            # Only edit the disposable fixture. The same checks must catch a missed output.
+            for name in ("board.py", "printer.py"):
+                source = repo / "src" / name
+                source.write_text(source.read_text().replace('"ready": "Ready"', '"ready": "Packed"'))
+                result = run_suite(repo)
+                if name == "board.py":
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertIn("FAIL: test_printer ", result.stderr)
+                    self.assertIn("FAILED (failures=1)", result.stderr)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertIn("Ran 3 tests", result.stderr)
+
     def test_cue_plan_and_paired_reviews(self):
         for path in ("prompt.md", "graders/03-acceptance-handoff.md", "graders/05-evidence.md"):
             self.assertEqual((EVALS / BROKEN / path).read_bytes(), (EVALS / CLEAN / path).read_bytes())

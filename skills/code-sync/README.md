@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Script-backed semantic cross-branch porting (`v3.2.3`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), pre-confirmation/pre-review `0600` state snapshots, and drift-verified, ignored-file-safe temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
+> Script-backed semantic cross-branch porting (`v3.2.4`): offloads deterministic Git state sensing (`--no-optional-locks`), safe fast-forward/worktree preparation (writing private-gitdir markers for `repo-clean` interop and supporting `--reuse-temp-worktree`), pre-confirmation/pre-review `0600` state snapshots, and drift-verified, ignored-file-safe temp-worktree commits to a zero-dependency Python 3 script ([`scripts/code_sync.py`](scripts/code_sync.py)), while the agent focuses on **porting engineering intent**, **bidirectional parallel-session isolation**, and **idiomatic target adaptation** (never hijacking plain `git merge / pull / push`).
 
 ## Quick Trigger
 
@@ -31,6 +31,8 @@ flowchart LR
 - **Closing options** — Only `can_finish: true` recommends committing and removing the temporary worktree. Otherwise the card recommends keeping the worktree, lists blockers, omits the commit option, and follows `agent_guidance`. For substantial rewrites or skipped checks, the card also offers [`/agent-review`](../agent-review/README.md).
 
 When `target_prunable_worktree` blocks a port, keep the registration. Reconnect offline storage or confirm the new path before using `git worktree repair <new-path>` for a moved checkout. For an abandoned checkout, run a read-only [`/repo-clean`](../repo-clean/README.md) scan to check for staged work and active operations. Run `sense` again after resolution.
+
+**Nested worktrees.** A snapshot lists registered children of the temporary checkout in `nested_worktrees` and sets `can_finish: false` when any exist. `finish` rechecks before committing and before cleanup. A child detected after commit yields `post_commit_nested_worktrees` with the commit SHA and leaves both directories intact.
 
 ## Example Output
 

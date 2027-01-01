@@ -6,26 +6,30 @@ Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.
 
 ## [Unreleased]
 
-Cross-boundary acceptance and two-round convergence upgrades for `plan-review` (`v2.3.0`) and `agent-review` (`v2.7.0`) with six new paired public golden evals (22 total—4 `journey` cases plus 2 Round 2 `Fix-Verification` convergence/waiver cases), alongside the Design-Engineer overhaul of `frontend-craft` (`v3.1.0`) focused sharply on UI visual & interaction generation with lazy-loaded `references/design-craft-playbook.md`, concrete **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** rules, and two new UI public golden evals (`evals/frontend-craft-dialog-hierarchy-craft` and `evals/frontend-craft-legacy-dialog-modernization`).
+This update protects nested Git worktrees, extends acceptance checks through the final walkthrough and adds paired Round 2 review fixtures. The public suite now has 23 cases. It also includes the `frontend-craft` visual and interaction playbook.
 
 ### Skill Versions Updated
 
 | Skill | Version | Highlights |
 |-------|---------|------------|
-| `repo-clean` | `3.2.5` | Preserve staged changes, active Git operations and unreferenced detached commits when a worktree goes missing. |
-| `code-sync` | `3.2.3` | Guide users to reconnect or repair a missing checkout before considering cleanup. |
+| `repo-clean` | `3.2.6` | Protect parents of registered worktrees, staged changes, active operations and unreferenced detached commits. |
+| `code-sync` | `3.2.4` | Block cleanup of registered descendants and guide users through missing checkouts. |
+| `work-report` | `2.3.0` | Carry confirmed acceptance IDs, evidence limits and user deferrals into the one-screen report. |
 | `plan-review` | `2.3.0` | Map journeys to observable criteria and report execution evidence per scenario. |
 | `agent-review` | `2.7.0` | Independently inspect downstream paths, distinguish code verdicts from business acceptance, and enforce two-round convergence (`Mode: Full Audit` → `Mode: Fix-Verification` with mandatory `P0` escape hatch), `Pre-existing`/low-probability `P1` severity firewall, and selective Fix Gate with verbatim `User-Approved Waivers / Deferred` handoff. |
 | `frontend-craft` | `3.1.0` | Refocused 80%+ on UI visual & interaction craft with lazy-loaded `references/design-craft-playbook.md` (stripped pure-engineering & Google Web-API lectures); added **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** so existing-repo/B2B UI polish and previews actively modernize dated AntD/Element/MUI chrome (frosted subtle scrim, `1px` hairline ring, concentric radii, recessed input + tonal footer, aligned semantic icon badge or clean icon-less header, `resize: none` + `placeholder` + `tabular-nums` counter, optional quick-fill reason chips, unified CJK punctuation `？`, disabled/subdued CTA on empty required inputs, and zero AntD 2-char spaced `取 消` buttons) rather than shipping timid copy/color tweaks; set youthful expressive commercial visual default, risk-graded confirmation ladder (`Undo Toast` → anchored `Popover`/morph → consequence-clear `Dialog` → `100dvh` `Drawer`), crisp action-verb microcopy, `prefers-reduced-motion`-safe spring trigger micro-interactions, existing-repo zero-unapproved-install stack discipline (`React + Base UI/shadcn/ui + Motion` for greenfield; `Remotion` video-only), capability-adaptive commercial research & live desktop/mobile browser QA (honest `Not verified` when unavailable), and concise Design Decision Logs while preserving 5-state async UX, CJK IME safety, and 1-line surgical tweak restraint |
 
 ### Fixed
 
+- `repo-clean` excludes parents of other registered worktrees and rechecks after backup. `code-sync` records child paths at snapshot and rechecks before commit and removal. These guards use the Git registry even when the child is inside an ignored dependency directory.
+- Both Round 2 fixtures now reproduce the original 19-versus-20 cent error. Offline tests replay the new tests on the parent and verify the checkout caller separately.
 - `repo-clean` checks a missing worktree's private registration, index, HEAD and locks at scan and removal. Unverifiable or changed registrations and old snapshots without this fingerprint cannot authorize removal. Detached commits need a surviving branch, tag or remote-tracking ref even when the checkout still exists.
 - `code-sync` keeps the registration intact and suggests reconnecting storage or using `git worktree repair` for moved checkouts. Regression tests replay the repair and verify that the staged and working copies both survive.
 
 ### Added
 
-- Four public [cross-boundary acceptance cases](evals/README.md#cross-boundary-acceptance) for `plan-review` and `agent-review`, plus two paired Round 2 convergence cases (`evals/agent-review-fix-verification-waiver` and `evals/agent-review-fix-verification-p0-escape`), bring the suite to 22. They cover read-only planning, evidence after authorized edits, paired incomplete/correct timeline implementations, and Round 2 `Mode: Fix-Verification` convergence with verbatim waiver forwarding, `Pre-existing` non-blocking discipline, and the mandatory `P0` escape hatch. Offline tests verify the shared baselines, hidden failure modes, and unchanged controls.
+- The [acceptance handoff case](evals/work-report-acceptance-handoff/prompt.md) exercises planning, authorized implementation, independent review and reporting in one session. The walkthrough separates automated evidence, outstanding live checks and explicit deferrals.
+- Four public [cross-boundary acceptance cases](evals/README.md#cross-boundary-acceptance) for `plan-review` and `agent-review`, plus two paired Round 2 convergence cases (`evals/agent-review-fix-verification-waiver` and `evals/agent-review-fix-verification-p0-escape`) cover read-only planning, evidence after authorized edits, paired incomplete/correct timeline implementations, and Round 2 `Mode: Fix-Verification` convergence with verbatim waiver forwarding, `Pre-existing` non-blocking discipline, and the mandatory `P0` escape hatch. Offline tests verify the shared baselines, hidden failure modes, and unchanged controls.
 - **Lazy-loaded Design Craft Playbook (`skills/frontend-craft/references/design-craft-playbook.md`)**:
   - Concrete tables for 3-tier visual emphasis, **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** (including the Anti-Legacy-UI-Kit Smell Table), risk-graded secondary dialogs, bilingual commercial microcopy rewrites, youthful trigger micro-interaction recipes, commercial reference sites, and desktop/mobile QA + Design Decision Log templates—skipped on localized tweaks.
 - **15th & 16th public golden evals (`evals/frontend-craft-dialog-hierarchy-craft/` & `evals/frontend-craft-legacy-dialog-modernization/`)**:
@@ -35,7 +39,7 @@ Cross-boundary acceptance and two-round convergence upgrades for `plan-review` (
 ### Changed
 
 - **Aligned `evals/frontend-craft-ui-page-guardrails` & `tests/test_skills_lint.py`**:
-  - Removed the stripped `AbortSignal` engineering requirement from `evals/frontend-craft-ui-page-guardrails/graders/03-ui-craft-contract.md` in favor of action-verb quick-note modal copy, and updated `tests/test_skills_lint.py` with v3.1.0 UI visual/interaction & anti-legacy-UI-kit redlines, playbook assertions, 16-case eval schema checks, and negative guards against pure-engineering / Google Web-API drift.
+  - Removed the stripped `AbortSignal` engineering requirement from `evals/frontend-craft-ui-page-guardrails/graders/03-ui-craft-contract.md` in favor of action-verb quick-note modal copy, and updated `tests/test_skills_lint.py` with v3.1.0 UI visual/interaction & anti-legacy-UI-kit redlines, playbook assertions, eval schema checks, and negative guards against pure-engineering / Google Web-API drift.
 
 ## [1.3.2] - 2026-12-29
 

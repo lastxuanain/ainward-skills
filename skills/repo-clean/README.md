@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> Low-friction, script-backed Git repository and linked `worktree` cleanup (`v3.2.5`) after PR merges or parallel multi-agent tasks. Runs deterministic scanning, SHA-256 `.env` comparison, verified `code-sync` temp-worktree recognition, idle-time math, and TOCTOU-verified deletions inside a zero-dependency Python 3 script ([`scripts/repo_clean.py`](scripts/repo_clean.py))—**isolating 100% deterministic cleanups into `🟢` while pre-bundling bounded previews for AI `🟡` digests (`Keep / Delete`)**—with durable pre-remove backups, OS Trash / out-of-repo recovery, and Commit SHA receipts.
+> Low-friction, script-backed Git repository and linked `worktree` cleanup (`v3.2.6`) after PR merges or parallel multi-agent tasks. Runs deterministic scanning, SHA-256 `.env` comparison, verified `code-sync` temp-worktree recognition, idle-time math, and TOCTOU-verified deletions inside a zero-dependency Python 3 script ([`scripts/repo_clean.py`](scripts/repo_clean.py))—**isolating 100% deterministic cleanups into `🟢` while pre-bundling bounded previews for AI `🟡` digests (`Keep / Delete`)**—with durable pre-remove backups, OS Trash / out-of-repo recovery, and Commit SHA receipts.
 
 ## Quick Trigger
 
@@ -29,6 +29,8 @@ flowchart LR
 If a concurrent push causes Git to report dropping an unexpected stash, the script attempts to restore it to the top of the list, reports its actual OID, restoration status, and structured `agent_guidance`, and stops further stash drops.
 
 A missing checkout can still hold staged edits in Git’s private index. Reconnect offline storage or confirm the new path for `git worktree repair <new-path>` if it moved. Only idle, verifiable, clean registrations are eligible for removal. A detached commit needs a surviving branch, tag or remote-tracking ref. If a check fails or an older snapshot lacks the registration fingerprint, preserve the worktree and rescan after resolving the issue.
+
+**Nested worktrees.** The scan excludes parents of other registered worktrees in this repository and lists both paths in `summary.protected_parent_worktrees`. Cleanup rechecks the registry before acting and after backups. Even a child under ignored `node_modules/` protects its parent.
 
 ## Example Output
 

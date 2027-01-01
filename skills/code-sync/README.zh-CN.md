@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-> 脚本驱动的语义化跨分支移植流（`v3.2.3`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）、确认/审查前 `0600` 状态快照锁定与防漂移/防误删忽略文件提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
+> 脚本驱动的语义化跨分支移植流（`v3.2.4`）：通过零第三方依赖的 Python 3 脚本（[`scripts/code_sync.py`](scripts/code_sync.py)）确定性完成离线探测（`--no-optional-locks`）、安全快进/隔离 worktree 准备（含供 `repo-clean` 识别的私有 gitdir 标记与 `--reuse-temp-worktree` 复用支持）、确认/审查前 `0600` 状态快照锁定与防漂移/防误删忽略文件提交，让 Agent 专注于**工程意图提炼**、**双向并行会话隔离**与**目标架构原生适配**（日常 `git merge / pull / push` 不误触发）。
 
 ## 快速触发
 
@@ -31,6 +31,8 @@ flowchart LR
 - **收尾选项**　仅当 `can_finish: true` 时推荐提交并清理临时工作区。遇到阻断项时，确认卡会列出原因、遵循 `agent_guidance`、推荐保留工作区并隐藏提交选项。涉及复杂改写或跳测时，仍可选择 [`/agent-review`](../agent-review/README.zh-CN.md)。
 
 遇到 `target_prunable_worktree` 时先保留登记。存储设备离线时请重新挂载。若目录已移动，确认新路径后可用 `git worktree repair <新路径>` 修复登记。若确定工作区已废弃，先用 [`/repo-clean`](../repo-clean/README.zh-CN.md) 只读检查暂存内容和进行中的 Git 操作。处理后重新运行 `sense`。
+
+**嵌套工作区保护**　若临时目录下还有同仓库已登记的工作区，快照会列出 `nested_worktrees` 并标记 `can_finish: false`。`finish` 在提交前和清理前再次检查。若提交后才发现子工作区，会返回 `post_commit_nested_worktrees` 和真实提交 SHA，保留父子目录。
 
 ## 真实输出示例
 

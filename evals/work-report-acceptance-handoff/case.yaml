@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: work-report-acceptance-handoff
+description: Track confirmed checks through planning, implementation, independent review and a one-screen handoff in a single session.
+tags: [plan-review, agent-review, work-report, handoff, execution, evidence]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 28
+  timeout_seconds: 420
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]
