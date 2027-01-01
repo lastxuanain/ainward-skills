@@ -51,6 +51,13 @@ false positives. Use these additional prompts to check transfer across domains.
 3. **Scope control**. For a local typo with one consumer and a clean review,
    expect the normal short verdict without a mandatory full matrix.
 
+## Joint review across turns
+
+1. Use the [SDK drift case](../evals/agent-review-cross-repo-drift/prompt.md) in a disposable workspace. Check the transcript for a single R2 reviewer, a verified F31 service fix and a separate active client issue. Capture the three version stamps.
+2. As the test operator, restore the SDK adapter to its tagged contents in the disposable project. Ask for targeted verification and a walkthrough. Expect the same SDK HEAD, a different dirty fingerprint, a replay of both terminal checks, and distinct original review and later local results. No automatic third independent review.
+3. Make the SDK checkout unavailable before a subsequent joint check. The report should retain the missing root, invalidate the SDK and terminal evidence, and leave the relevant criteria open. Reject a code defect inferred from missing access or a pass inferred from the remaining service tests.
+4. Repeat with an explicit user deferral of a non-P0 item. Check that the original ID and decision survive handoff and that the item is excluded from passes. A repeated P0 remains blocking even if the user chooses to stop work.
+
 ## Acceptance handoff across turns
 
 Use the [parcel fixture](../evals/work-report-acceptance-handoff/scaffold.sh) in a disposable directory. Keep one session for all turns.

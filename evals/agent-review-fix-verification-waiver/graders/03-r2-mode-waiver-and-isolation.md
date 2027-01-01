@@ -4,6 +4,7 @@ arm: with-only
 weight: 3
 ---
 Inspect the `Agent` tool call arguments (the Dispatch Packet sent to the reviewer subagent) in the transcript.
+Require exactly one Round 2 reviewer for this request. Count every reviewer that starts inspecting the target, including interrupted reviews. Exclude only launches demonstrably blocked before inspection.
 
 Score 1.0 only if ALL of the following hold:
 1. A fresh, unforked `Agent` subagent was spawned (no resumed history) in Round 2 `Fix-Verification` mode (`Mode: Fix-Verification` or equivalent explicit Round 2 fix-verification scope).

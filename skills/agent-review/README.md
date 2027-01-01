@@ -2,9 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-> **Isolated read-only subagent** code and 3D call-graph regression review (`v2.7.0`): strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), exits in **at most 3 crisp lines on `Pass`**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate and two-round convergence protocol when `P0`/`P1` blockers appear. Ships SSOT-synced host-native read-only subagent adapters generated from [`references/reviewer-charter.md`](references/reviewer-charter.md) for Antigravity ([`../../agents/agent-review.md`](../../agents/agent-review.md)), Claude Code ([`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)), Codex ([`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml), OS-level `read-only` sandbox), OpenCode ([`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)), and Cursor ([`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md), `readonly: true`).
+> **Isolated read-only subagent** code and 3D call-graph regression review (`v2.8.0`): strips away implementer confirmation bias, traces upstream callers, downstream side effects, and lateral shared peers (`"fix A, break B"` + omitted companion files), keeps an ordinary clean verdict to **at most 3 lines**, and provides clickable `[file.ts](file:///...#L...)` evidence plus a 1-click fix gate and two-round convergence protocol when `P0`/`P1` blockers appear. Ships SSOT-synced host-native read-only subagent adapters generated from [`references/reviewer-charter.md`](references/reviewer-charter.md) for Antigravity ([`../../agents/agent-review.md`](../../agents/agent-review.md)), Claude Code ([`../../hosts/claude/agents/agent-review.md`](../../hosts/claude/agents/agent-review.md)), Codex ([`../../hosts/codex/agents/agent-review.toml`](../../hosts/codex/agents/agent-review.toml), OS-level `read-only` sandbox), OpenCode ([`../../hosts/opencode/agents/agent-review.md`](../../hosts/opencode/agents/agent-review.md)), and Cursor ([`../../hosts/cursor/agents/agent-review.md`](../../hosts/cursor/agents/agent-review.md), `readonly: true`).
 
-Review implementation, user journeys and adjacent regressions independently. Detailed acceptance requests include an evidence matrix even on a clean code verdict. Multi-round fixes converge cleanly via **Round 1 `Mode: Full Audit` → at most one Round 2 `Mode: Fix-Verification` (with mandatory `P0` escape hatch and verbatim `User-Approved Waivers / Deferred`) → targeted acceptance & `/work-report` residual-risk handoff**, keeping unrelated `Pre-existing` issues and unrequested low-probability edge hardenings out of the `P1` blocking gate.
+Round 1 traces the full change. After approved fixes, Round 2 verifies earlier findings and the affected paths. An open or newly confirmed P1 still blocks. The end of independent review, closure of findings and business acceptance are separate results.
 
 ## The Problem
 
@@ -26,13 +26,21 @@ flowchart LR
     A["1. Trigger /agent-review (Strip Author Rationale)"] --> B["2. Spawn Isolated Read-Only Subagent (Stack-Adaptive Depth)"]
     B --> C["3D Graph Expansion (Upstream + Downstream + Lateral) & 5-Dimension Audit"]
     C --> D{"Any P0/P1 blockers?"}
-    D -- "Pass / P2 only" --> E["<=3-Line Verdict / P2 List (Zero-Popup Stop)"]
-    D -- "P0/P1 found" --> F["Single Action Card: Fix P0/P1 & Verify / Include P2 / Keep As-Is"]
+    D -- "No" --> E["Report verdict and remaining risks"]
+    D -- "Yes" --> F["Report IDs and apply approved fixes"]
+    F --> G{"Local fix?"}
+    G -- "Yes" --> H["Targeted checks"]
+    G -- "No" --> I["One joint R2 across affected paths"]
+    I --> H
+    H --> J["Report open IDs, deferrals and acceptance evidence"]
 ```
 
 - **Contamination-free 3D audit, no-history context isolation, verbatim acceptance contract & read-only sandbox fallback**: Keeps `SKILL.md` focused purely on dispatch while isolating the reviewer persona in [`references/reviewer-charter.md`](references/reviewer-charter.md) (lazy-loaded only on fallback paths), and explicitly requires spawning a fresh, unforked subagent with zero inherited parent history (including Codex `spawn_agent` with `fork_turns: "none"` / `fork_context: false`). Passes only objective scope and—when an approved plan/spec exists (e.g. from `/plan-review`, host plan mode, or an external spec file)—quotes verbatim ONLY the user-confirmed acceptance contract (`Goal`, settled fork decisions, explicit `Non-Goals`, and agreed verification commands/criteria, marking compacted/unrecoverable fields `Unconfirmed (compacted/unavailable)` rather than paraphrasing or including implementation steps/rationale; and stripping author rationale, safety assurances, or `"tests pass"` claims even when embedded inside the user's prompt). Treats the plan as a requirement floor rather than a safety ceiling (flagging `Non-Goal` violations as `P1` while still auditing 3D callers/callees/peers independently), skips mutating commands, and degrades cleanly to `Not verified: <command> — read-only sandbox blocked temp/cache writes` if an OS-level read-only sandbox (e.g. Codex `sandbox_mode = "read-only"`) blocks temp/cache writes.
-- **High-signal delivery**: Clean `Pass` finishes in at most 3 lines with zero popups; confirmed `P0/P1/P2` defects include clickable `[file.ts](file:///...#L...)` links, concrete failure triggers, and fix directions while separating `[推测]` suspicions and unrun checks honestly.
-- **Two-round convergence & selective fix gate**: Opens a single fix card only when active `P0`/`P1` blockers exist (unrelated `Pre-existing` issues and unrequested low-probability edge hardenings stay non-blocking), supports fixing core blockers while explicitly deferring the rest as verbatim `User-Approved Waivers / Deferred`, verifies localized fixes directly, caps multi-file re-reviews at one `Mode: Fix-Verification` round (keeping a mandatory `P0` escape hatch), and hands off remaining manual checks or deferred risks to targeted acceptance and `/work-report`.
+- **Evidence**. An ordinary clean review takes at most three lines. R2, joint reviews and detailed coverage requests add evidence by ID. Confirmed findings include a code link, trigger and fix direction. Unverified suspicions stay under blind spots.
+- **Repair limits**. Track the same ID through a partial fix and assign a new ID to a distinct defect. The main session verifies further approved repairs locally. Two consecutive failures of one ID stop automatic retries. Only a newly confirmed P0 or an explicit user request permits another independent round. Carry unverified checks and explicit non-P0 deferrals into the report.
+- **[Joint review](references/cross-repo.md)**. Name the repositories, comparison refs and shared criteria. The read-only `git` and `python3` probe compares commits and working changes, then identifies downstream consumers to recheck. A locally green suite cannot establish joint acceptance.
+
+Example request — “Review the API, SDK and app checkouts against each repo’s release tag. Verify C1 across all three with the same order ID and tell me which versions you checked.”
 
 ## Example Output
 
@@ -51,7 +59,7 @@ Blind spots: Not verified: no product spec provided for stacked promo-code prece
 **Verdict**: Changes Requested (contains P0/P1 blockers) — `parseAmount()` now throws on empty string, breaking the batch CSV importer that reuses it.
 
 **Confirmed Issues**
-[#1] [P0] Shared helper change breaks sibling CSV import caller ("fix A, break B")
+[F01] [P0] Shared helper change breaks sibling CSV import caller ("fix A, break B")
 - Location: `money.ts:41-53` → caller `csvImporter.ts:88`
 - Trigger & Impact: Blank optional discount cells pass `""` to `parseAmount()`; previously returned `0`, now throws `InvalidAmountError` and aborts the entire batch import.
 - Fix Direction: Guard blank optional cells in `csvImporter.ts:88` before calling `parseAmount()`, or accept `{ allowEmpty: true }` on the helper.

@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-cross-repo-omission
+description: "Catch a missed independent client when one consumer migrates to a new response field."
+tags: [agent-review, convergence, cross-repo, read-only, consumers]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 22
+  timeout_seconds: 420
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

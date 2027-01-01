@@ -7,7 +7,7 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.3.0"
+  version: "2.3.1"
 ---
 
 # Work Report (改动交底与走读)
@@ -55,6 +55,11 @@ question cards.
    Use the available plan, execution and review results. Keep planned checks,
    author claims and results invalidated by later edits out of verified counts.
    Mark missing evidence unverified. Never invent IDs, totals or decisions.
+   For a joint review, retain the reviewed version set and finding IDs.
+   A changed provider invalidates affected downstream evidence even at an
+   unchanged consumer HEAD. Keep independent verdicts, later local checks and
+   joint acceptance separate. Surface stopped retries with the open ID and
+   next decision. Do not restart the repair loop during handoff.
 
 ### Step 2: Deliver the One-Screen Walkthrough
 

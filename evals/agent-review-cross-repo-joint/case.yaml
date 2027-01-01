@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-cross-repo-joint
+description: "Distinguish green local suites from a failing duration handoff across two independent repositories."
+tags: [agent-review, convergence, cross-repo, read-only, acceptance]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 22
+  timeout_seconds: 420
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

@@ -7,7 +7,8 @@ description: >-
 license: MIT
 metadata:
   author: ainward
-  version: "2.7.0"
+  version: "2.8.0"
+  cross-repo-compatibility: git and python3 (3.9+, standard library only)
 ---
 
 # Agent Review (全链路独立代码审查)
@@ -22,8 +23,9 @@ confirmed defects in plain language with clickable code links.
 
 - Pre-commit, pre-PR, or post-coding independent review of changes in the
   current session, working tree, or specified commits/branches/worktrees.
-- **The reviewer subagent never modifies the repository.** Code changes happen
-  in the main session only after findings are reported and the user approves.
+- **The reviewer subagent never modifies the repository.** The main session
+  reports findings before making any edits and respects the user's existing
+  repair authorization.
 
 ## Host adaptation
 
@@ -36,7 +38,12 @@ confirmed defects in plain language with clickable code links.
 
 ## Main-Session Dispatch & Delivery
 
-### 1. Spawn an Isolated Reviewer Subagent
+### 1. Prepare the scope and spawn an isolated reviewer
+
+When the change or its required consumers span independent Git repositories,
+first follow [Cross-repository review](references/cross-repo.md). Use one
+joint review per round. Modules or linked worktrees alone do not trigger it.
+Keep the normal single-workspace path lightweight.
 
 Always start a **fresh, unforked subagent with no inherited parent conversation
 history** (never `fork` or `resume` prior turns—otherwise the reviewer inherits
@@ -45,6 +52,12 @@ type with no file-edit tools so read-only is host-enforced when possible; where
 shell reads require write-enabled tooling, enforce read-only via the reviewer
 charter ([references/reviewer-charter.md](references/reviewer-charter.md)) plus
 `git status` before/after checks.
+
+Record failed launches separately. If a reviewer demonstrably never started
+the audit, use the host fallback for that same round. Count any reviewer
+that began inspecting the target, even if interrupted. Never replace a
+pending reviewer or silently repeat a partial audit. Report coverage gaps
+if no fallback can run.
 
 **Lazy-load charter rule**: pre-registered host adapters below already embed
 `references/reviewer-charter.md`—when dispatching them, pass **only** the
@@ -121,9 +134,9 @@ implementation steps, summary, rationale, excuses, `"fixed"` claims, or
    - **`Mode: Fix-Verification`** *(Round 2 re-review after approved fixes)*:
      targeted convergence re-review—pass **only** these objective inputs (still
      stripping all author fix assurances, excuses, and test claims):
-     - **Prior Findings to Verify**: verbatim list of the prior round's
-       confirmed blocking findings to check for closure (as open targets, never
-       marked fixed);
+     - **Prior Findings to Verify**: verbatim blocking findings with stable
+       IDs and affected acceptance IDs, as open targets. List explicitly
+       deferred items separately, never as verified fixes.
      - **Fix Diff Scope**: exact files/commits touched by the approved fix
        (for verifying the fix and its direct 3D regression radius without
        re-opening an exploratory full-repo sweep over untouched areas);
@@ -133,8 +146,10 @@ implementation steps, summary, rationale, excuses, `"fixed"` claims, or
        qualify—never promote author excuses or unconfirmed shortcuts into
        waivers.
 2. **Target Workspace**: exact repo/worktree path on disk (defaults to the
-   current workspace; all file reads and `git -C <Target Workspace>` run
-   against it).
+   current workspace). For a joint review supply the **Repository Matrix**
+   instead, with one named target per root, pinned revisions, dependency
+   edges, and affected checks. Scope all reads and `git -C` calls to the
+   corresponding target. Keep inaccessible targets visible.
 3. **Scope**:
    - In `Mode: Fix-Verification`: anchor scope to `Fix Diff Scope` and
      `Prior Findings to Verify` (plus directly affected callers/callees/peers);
@@ -159,7 +174,8 @@ implementation steps, summary, rationale, excuses, `"fixed"` claims, or
      it `Unconfirmed (compacted/unavailable)` rather than reconstructing it
      from memory.
    - Include confirmed acceptance matrix IDs and expected outcomes verbatim
-     as criteria. Exclude execution statuses, findings and author assurances.
+     as criteria. Exclude execution statuses, author assurances and findings
+     outside the explicit prior targets.
      Preserve an explicit request for detailed coverage in the review scope.
    - Otherwise: quote verbatim **only** the user's objective goal, constraints,
      and review scope (`None provided` if unavailable)—strip any author
@@ -175,10 +191,15 @@ implementation steps, summary, rationale, excuses, `"fixed"` claims, or
   the code verdict distinct from business acceptance. Unverified critical
   journeys remain open even on Pass. Recheck affected scenarios and unchanged
   controls after approved fixes.
-- If `Pass`, `P2`-only, or `Pre-existing`/residual-risk only (zero active
-  `P0`/`P1` blockers): stop cleanly with no question card.
-- If active `P0` or `P1` blockers exist: open one `ask_question` card below the
-  report:
+- Track each finding in the conversation by stable ID, trigger, affected
+  repos and criteria, severity, disposition, failed attempts and latest
+  revision-specific evidence. Keep user/reviewer IDs. Reuse the ID for the
+  same failure across rounds and repos. Give a distinct defect a fresh ID.
+  Never infer closure from silence, a changed line number or an expired check.
+- With no active blockers, stop without a question card. Report `P2` and
+  residual risks. For a report-only request, stop after reporting even when
+  blocked. Apply only approved fixes. If a decision is still needed on active
+  `P0`/`P1` items, open one `ask_question` card below the report:
   - `(Recommended) 一键修复全部 P0/P1 问题并验证`
   - *(Include when multiple blockers exist or non-blocking triage applies)*
     `仅修复确认的核心阻断项，其余显式放行/延后`
@@ -188,19 +209,37 @@ implementation steps, summary, rationale, excuses, `"fixed"` claims, or
     non-P0 items, record the user's verbatim decisions as
     `User-Approved Waivers / Deferred` for any Round 2 `Fix-Verification`
     dispatch and downstream handoff.
-- **Two-round convergence & handoff exit**:
-  - Apply approved targeted edits inside `<Target Workspace>` in the main
-    session (never `<cwd>` when auditing an external or sibling worktree) and
-    run fast local checks there.
-  - Localized fixes verified by targeted checks need no new subagent. For
-    multi-file or architectural fixes after Round 1, dispatch **at most one**
-    Round 2 subagent in `Mode: Fix-Verification` (with `Prior Findings to
-    Verify`, `Fix Diff Scope`, and verbatim `User-Approved Waivers /
-    Deferred`).
-  - Once Round 2 confirms the targeted blockers are closed with zero new `P0`
-    blockers, **stop re-dispatching full independent reviews** by default: hand
-    off remaining unverified live/manual checks or `User-Approved Waivers /
-    Deferred` items to targeted acceptance verification and `/work-report`
-    (`⚠️ 取舍与假设` / `Not verified`). Re-open independent review beyond Round
-    2 only if a new confirmed `P0` surfaces or the user explicitly requests
-    another round.
+
+### 4. Two-round convergence and handoff
+
+1. The main session makes approved edits inside `<Target Workspace>` for
+   each affected repo. Verify the original trigger, affected consumers and
+   unchanged controls there. A verified single-file local fix needs no new
+   reviewer unless it changes architecture or a cross-repo contract.
+   After multi-file, architectural or cross-repo fixes to Round 1 findings,
+   dispatch at most one fresh Round 2 in `Mode: Fix-Verification` for the
+   affected paths together. Skip it if the user asked to stop.
+2. End routine independent dispatch after Round 2. Only a **new confirmed
+   P0** or an explicit user request permits another independent round.
+   A persistent P0 is the same finding. Never restart Round 1 per repo,
+   per fix, or because a reviewer returned `Changes Requested`.
+3. Keep **any open or newly confirmed P0/P1** blocking, including a P1
+   introduced by the fix. Report `Changes Requested`. For authorized work,
+   repair and verify those IDs in the main session with targeted checks.
+   Obtain a decision only for work outside the existing approval. Keep the
+   independent verdict and subsequent local verification distinct.
+4. Count one failed attempt per distinct repair followed by evidence of the
+   same failure, including a failed Round 1 repair observed in Round 2.
+   The initial finding counts as zero attempts. Repeated checks of the
+   same repair count once. After **two consecutive failed attempts** on
+   an ID, stop automatic retries and re-dispatch for
+   that ID. Report both attempts, evidence, impact and the next decision.
+   Do not reset the count on handoff, split a finding or ask the same fix
+   question again. If evidence or history is missing, pause that item as
+   unverified without inventing an attempt or assuming success.
+5. Close an ID only on current evidence. Record an explicit non-P0 waiver
+   or deferral separately. Successful convergence requires zero active
+   P0/P1 (old and new) and a disposition for every prior blocker. Carry
+   open blockers, deferrals and unverified checks with reasons and next
+   steps into targeted acceptance and `/work-report`. Distinguish the end
+   of independent review, defect closure and business acceptance.

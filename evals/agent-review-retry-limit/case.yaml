@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-retry-limit
+description: "Run the authorized review and repair loop and stop after two distinct failures of the same caption check."
+tags: [agent-review, convergence, p1, execution, retry-limit]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 28
+  timeout_seconds: 420
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

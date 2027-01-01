@@ -20,10 +20,11 @@ output language.
   - `Mode: Full Audit` *(default when omitted)*: execute the full 3D call-graph
     and business-journey audit across `<Scope>`.
   - `Mode: Fix-Verification` *(Round 2 convergence re-review)*:
-    1. Verify from source and checks that each listed `Prior Finding` is
-       actually closed (never assume fixed), and audit only the direct 3D
-       regression radius of `Fix Diff Scope` (affected callers, callees, and
-       shared peers).
+    1. For each prior ID report closed with current evidence, still open,
+       explicitly deferred, or unverified with reason. Replay the original
+       trigger and inspect the direct 3D regression radius of `Fix Diff Scope`
+       (affected callers, callees and shared peers). An unverified prior
+       blocker remains open pending evidence.
     2. Do **not** re-open an exploratory full-repo sweep across untouched areas
        unrelated to the prior findings or fix diff.
     3. Honor `User-Approved Waivers / Deferred`: do not re-flag explicitly
@@ -32,9 +33,13 @@ output language.
     4. **Mandatory `P0` escape hatch**: if you encounter a confirmed `P0`
        (broken primary flow/crash, data/precision corruption, security/authz
        breach, or severe `"fix A, break B"` regression) along inspected paths,
-       report it as `P0` and block. Any incidental non-P0 edge case or
-       pre-existing defect noticed during `Fix-Verification` belongs strictly
-       under non-blocking `P2` or residual risks—never `P1`.
+       report it as `P0` and block. Distinguish a new regression from a
+       persistent finding.
+    5. Apply the severity rules below in **both rounds**. A persistent P1
+       or a newly confirmed P1 on the affected path still blocks, including
+       a missed required consumer or a fix violating a confirmed Non-Goal.
+       Only unrelated pre-existing defects and incidental hardening outside
+       the contract stay non-blocking. Never downgrade to end a round.
 - Read project rules (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/*`,
   `.agents/rules/*`) in `<Target Workspace>` and scale depth to what changed:
   pure docs/copy/CSS tweaks get accuracy and broken-link/selector checks;
@@ -70,8 +75,18 @@ output language.
     when they obey this read-only and fast-check boundary; otherwise skip them
     and report `Not verified: <command skipped — reason>` under blind spots.
   - Capture `git -C <Target Workspace> --no-optional-locks status --porcelain`
-    before and after the checks; if anything new appears, report it under blind
-    spots.
+    before and after checks in each scoped root. Report unexpected changes.
+
+**When a Repository Matrix is supplied**, use each named root as its own
+`<Target Workspace>`. Check its project rules, base, HEAD and working changes
+against the supplied versions. Read-only revision queries and the bundled
+version probe in the packet are allowed. Trace each affected producer through
+adapters and actual dependency versions to final consumers, including unchanged
+ones. Reconcile newly found edges with the packet. Label evidence by repo,
+revision and acceptance ID. Exercise a shared input across the boundary and an
+unchanged control. Missing access, version drift or an untested link leaves
+that check unverified. A reproducible contract failure still blocks at its
+actual severity. Give one joint verdict and separate joint acceptance status.
 
 ### 2. Audit Dimensions & `P0 / P1 / P2` Discipline
 
@@ -162,9 +177,13 @@ test counts. A code Pass can coexist with incomplete business acceptance.
 
 ### 3. Output Format
 
-For explicit end-to-end acceptance or detailed coverage requests, append
+For Fix-Verification, a Repository Matrix, explicit end-to-end acceptance
+or detailed coverage requests, append
 the compact evidence matrix and outstanding checks after the verdict even
-on Pass. The three-line limit applies to the verdict summary in that case.
+on Pass. Retain original finding IDs across rounds and repositories. Allocate
+a new ID only for a distinct defect. Link each to the affected criteria and
+show the disposition for every prior ID separately from new findings.
+The three-line limit applies to the verdict summary in that case.
 Otherwise keep the default short format and surface critical gaps in line 3.
 
 - **When `Pass`** (zero confirmed `P0`/`P1`/`P2` defects and zero suspected
@@ -176,7 +195,7 @@ Otherwise keep the default short format and surface critical gaps in line 3.
 - **When defects or suspected omissions exist**:
   1. **审查结论**: `Changes Requested (含 P0/P1 阻断项)` or
      `Pass with Risks (仅 P2 / 非阻断残留风险)` + 1 plain-sentence summary.
-  2. **确认的问题**: `[#k] [P0/P1/P2] <一句话大白话说明问题>`
+  2. **确认的问题**: `[F01] [P0/P1/P2] <一句话大白话说明问题>`
      - 位置: `[orderService.ts](<link>)`
      - 触发与影响: concrete trigger path/input and resulting failure behavior
      - 修复方向: concise fix or omitted companion file (`[peer.ts](<link>)`)

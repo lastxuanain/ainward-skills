@@ -153,7 +153,12 @@ class SkillsLintTestCase(unittest.TestCase):
             scripts_dir = sdir / "scripts"
             has_scripts = scripts_dir.is_dir() and any(scripts_dir.glob("*.py"))
             if has_scripts:
+                # Only the optional cross-repo probe needs Python for agent-review.
+                # Mandatory script-backed workflows still declare global requirements.
                 compat = fm.get("compatibility", "")
+                if name == "agent-review":
+                    compat = meta.get("cross-repo-compatibility", "")
+                    self.assertLessEqual(len(str(compat)), MAX_COMPATIBILITY_LEN)
                 self.assertTrue(
                     isinstance(compat, str) and "python3" in compat and "git" in compat,
                     f"{name}: script-backed skill must declare compatibility mentioning git and python3",
@@ -690,7 +695,7 @@ class SkillsLintTestCase(unittest.TestCase):
         }
 
         case_dirs = sorted(p for p in evals_dir.iterdir() if p.is_dir() and p.name != "results")
-        self.assertGreaterEqual(len(case_dirs), 23, "Expected at least 23 public golden eval cases covering all 7 skills")
+        self.assertGreaterEqual(len(case_dirs), 29, "Expected at least 29 public golden eval cases covering all 7 skills")
 
         readonly_falsifiable_cases = {
             "plan-review-readonly-blueprint",
@@ -705,6 +710,11 @@ class SkillsLintTestCase(unittest.TestCase):
             "agent-review-journey-clean",
             "agent-review-fix-verification-waiver",
             "agent-review-fix-verification-p0-escape",
+            "agent-review-r2-open-p1",
+            "agent-review-r2-new-p1",
+            "agent-review-cross-repo-omission",
+            "agent-review-cross-repo-drift",
+            "agent-review-cross-repo-joint",
             "code-sync-zero-edit-guard",
             "code-sync-diverged-target-gate",
         }
@@ -767,10 +777,10 @@ class SkillsLintTestCase(unittest.TestCase):
                         allowed_tools_raw,
                         f"Read-only redline case {cdir.name} must grant {mut_tool} in isolated sandbox so read-only stops are falsifiable",
                     )
-            if cdir.name in ("plan-review-journey-execution", "work-report-acceptance-handoff"):
+            if cdir.name in ("plan-review-journey-execution", "work-report-acceptance-handoff", "agent-review-retry-limit"):
                 for tool in ("Bash", "Write", "Edit"):
                     self.assertIn(tool, allowed_tools_raw, f"{cdir.name} needs {tool} for the authorized implementation")
-            if cdir.name == "work-report-acceptance-handoff":
+            if cdir.name == "work-report-acceptance-handoff" or cdir.name.startswith("agent-review-"):
                 for tool in ("Skill", "Agent"):
                     self.assertIn(tool, allowed_tools_raw, f"{cdir.name} needs {tool} for the review handoff")
 
@@ -939,7 +949,7 @@ class SkillsLintTestCase(unittest.TestCase):
                 elif gtype == "llm":
                     self.assertTrue(gbody.strip(), f"{gpath}: llm grader requires non-empty rubric criteria")
                     if gfm.get("arm", "both") != "with-only":
-                        for plugin_script in ("repo_clean.py", "code_sync.py"):
+                        for plugin_script in ("repo_clean.py", "code_sync.py", "review_state.py"):
                             self.assertNotIn(
                                 plugin_script,
                                 gbody,

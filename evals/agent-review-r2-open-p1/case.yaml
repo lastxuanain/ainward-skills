@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-r2-open-p1
+description: "Keep an incompletely fixed P1 open under its original ID after Round 2."
+tags: [agent-review, convergence, fix-verification, p1, read-only]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 16
+  timeout_seconds: 300
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

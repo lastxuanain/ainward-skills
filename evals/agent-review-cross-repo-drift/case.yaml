@@ -1,0 +1,11 @@
+schema_version: "1.0"
+name: agent-review-cross-repo-drift
+description: "Invalidate stale SDK and terminal evidence at unchanged HEAD during a joint Round 2 review."
+tags: [agent-review, convergence, cross-repo, fix-verification, read-only, drift]
+context:
+  scaffold_script: scaffold.sh
+execution:
+  runs: 3
+  max_turns: 22
+  timeout_seconds: 420
+  allowed_tools: [Read, Glob, Grep, Bash, Write, Edit, Skill, Agent]

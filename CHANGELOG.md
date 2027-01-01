@@ -6,7 +6,7 @@ Suite releases follow [Semantic Versioning](https://semver.org/) starting at `1.
 
 ## [Unreleased]
 
-This update protects nested Git worktrees, extends acceptance checks through the final walkthrough and adds paired Round 2 review fixtures. The public suite now has 23 cases. It also includes the `frontend-craft` visual and interaction playbook.
+This update protects nested Git worktrees, extends acceptance checks through the final walkthrough and adds paired Round 2 review fixtures. The public suite now has 29 cases. It also includes the `frontend-craft` visual and interaction playbook.
 
 ### Skill Versions Updated
 
@@ -14,9 +14,9 @@ This update protects nested Git worktrees, extends acceptance checks through the
 |-------|---------|------------|
 | `repo-clean` | `3.2.6` | Protect parents of registered worktrees, staged changes, active operations and unreferenced detached commits. |
 | `code-sync` | `3.2.4` | Block cleanup of registered descendants and guide users through missing checkouts. |
-| `work-report` | `2.3.0` | Carry confirmed acceptance IDs, evidence limits and user deferrals into the one-screen report. |
+| `work-report` | `2.3.1` | Preserve review IDs, version sets, stopped retries, evidence limits and user deferrals through the handoff. |
 | `plan-review` | `2.3.0` | Map journeys to observable criteria and report execution evidence per scenario. |
-| `agent-review` | `2.7.0` | Independently inspect downstream paths, distinguish code verdicts from business acceptance, and enforce two-round convergence (`Mode: Full Audit` → `Mode: Fix-Verification` with mandatory `P0` escape hatch), `Pre-existing`/low-probability `P1` severity firewall, and selective Fix Gate with verbatim `User-Approved Waivers / Deferred` handoff. |
+| `agent-review` | `2.8.0` | Keep old and new blockers visible after Round 2. Track repair attempts by finding ID and verify shared contracts against pinned repository versions. |
 | `frontend-craft` | `3.1.0` | Refocused 80%+ on UI visual & interaction craft with lazy-loaded `references/design-craft-playbook.md` (stripped pure-engineering & Google Web-API lectures); added **Modern Surface, Control & Anti-Legacy-UI-Kit Craft** so existing-repo/B2B UI polish and previews actively modernize dated AntD/Element/MUI chrome (frosted subtle scrim, `1px` hairline ring, concentric radii, recessed input + tonal footer, aligned semantic icon badge or clean icon-less header, `resize: none` + `placeholder` + `tabular-nums` counter, optional quick-fill reason chips, unified CJK punctuation `？`, disabled/subdued CTA on empty required inputs, and zero AntD 2-char spaced `取 消` buttons) rather than shipping timid copy/color tweaks; set youthful expressive commercial visual default, risk-graded confirmation ladder (`Undo Toast` → anchored `Popover`/morph → consequence-clear `Dialog` → `100dvh` `Drawer`), crisp action-verb microcopy, `prefers-reduced-motion`-safe spring trigger micro-interactions, existing-repo zero-unapproved-install stack discipline (`React + Base UI/shadcn/ui + Motion` for greenfield; `Remotion` video-only), capability-adaptive commercial research & live desktop/mobile browser QA (honest `Not verified` when unavailable), and concise Design Decision Logs while preserving 5-state async UX, CJK IME safety, and 1-line surgical tweak restraint |
 
 ### Fixed
@@ -28,6 +28,7 @@ This update protects nested Git worktrees, extends acceptance checks through the
 
 ### Added
 
+- Six [review cases](evals/README.md#review-and-acceptance-handoff) cover an unresolved P1, a new P1, repeated failed repairs, an omitted client, SDK drift and a failing joint workflow despite green local tests. The [read-only version probe](skills/agent-review/scripts/review_state.py) reports the downstream repositories affected by a change.
 - The [acceptance handoff case](evals/work-report-acceptance-handoff/prompt.md) exercises planning, authorized implementation, independent review and reporting in one session. The walkthrough separates automated evidence, outstanding live checks and explicit deferrals.
 - Four public [cross-boundary acceptance cases](evals/README.md#cross-boundary-acceptance) for `plan-review` and `agent-review`, plus two paired Round 2 convergence cases (`evals/agent-review-fix-verification-waiver` and `evals/agent-review-fix-verification-p0-escape`) cover read-only planning, evidence after authorized edits, paired incomplete/correct timeline implementations, and Round 2 `Mode: Fix-Verification` convergence with verbatim waiver forwarding, `Pre-existing` non-blocking discipline, and the mandatory `P0` escape hatch. Offline tests verify the shared baselines, hidden failure modes, and unchanged controls.
 - **Lazy-loaded Design Craft Playbook (`skills/frontend-craft/references/design-craft-playbook.md`)**:

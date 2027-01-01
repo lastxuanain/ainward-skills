@@ -36,6 +36,8 @@ flowchart LR
 
 > A1 unit tests passed | A2 unverified (rerun E2E when the test database is available) | A3 user deferred cross-tab synchronization
 
+For a joint review, keep the repository versions and open finding IDs. Identify any downstream checks invalidated by a provider change and what still needs a decision after retries stop.
+
 ## Example Output
 
 <details>

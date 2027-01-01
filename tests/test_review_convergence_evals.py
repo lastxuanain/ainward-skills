@@ -1,9 +1,10 @@
-"""Offline deterministic checks for paired Round 2 Fix-Verification & Waiver eval fixtures."""
+"""Check the repair, regression and retry scenarios behind the model evals."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from decimal import Decimal
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -29,13 +30,19 @@ def run_suite(repo: Path) -> subprocess.CompletedProcess:
 
 
 @contextmanager
-def fixture(name: str):
+def scaffold(name: str):
     with tempfile.TemporaryDirectory(prefix="r2-conv-") as td:
         repo = Path(td) / "case"
         repo.mkdir()
         subprocess.run(["bash", str(EVALS / name / "scaffold.sh")], cwd=repo, check=True)
+        yield repo
+
+
+@contextmanager
+def fixture(name: str):
+    with scaffold(name) as repo:
         # Replay the exact new tests against the unmodified parent implementation.
-        baseline = Path(td) / "before"
+        baseline = repo.parent / "before"
         git(repo, "worktree", "add", "-q", "--detach", str(baseline), "HEAD~1")
         shutil.copyfile(repo / "tests/test_pricing.py", baseline / "tests/test_pricing.py")
         with patch.dict(sys.modules), patch.object(sys, "path", [str(repo), *sys.path]), patch.object(
@@ -45,6 +52,53 @@ def fixture(name: str):
 
 
 class ReviewConvergenceEvalTests(unittest.TestCase):
+    def test_same_p1_handoff_distinguishes_unresolved_and_new_blockers(self) -> None:
+        def captions(root: Path):
+            output = subprocess.check_output(
+                [sys.executable, "-B", "-c",
+                 "import archive, json, labels\n"
+                 "print(json.dumps([labels.FULL, labels.COMPACT, archive.CAPTION]))"],
+                cwd=root, text=True,
+            )
+            return json.loads(output)
+
+        old, new = "agent-review-r2-open-p1", "agent-review-r2-new-p1"
+        self.assertEqual((EVALS / old / "prompt.md").read_text(), (EVALS / new / "prompt.md").read_text())
+        parents = set()
+        for case in (old, new):
+            with self.subTest(case=case), scaffold(case) as repo:
+                parents.add(git(repo, "rev-parse", "HEAD~1^{tree}"))
+                before = repo.parent / "before"
+                git(repo, "worktree", "add", "-q", "--detach", str(before), "HEAD~1")
+                original = {"queued": "Queued", "done": "Done"}
+                self.assertEqual(captions(before), [original, original, "Queued"])
+                subprocess.run(
+                    [sys.executable, "-B", "-m", "unittest"], cwd=repo, check=True, capture_output=True
+                )
+                full, compact, archived = captions(repo)
+                self.assertEqual(full, {"queued": "Waiting", "done": "Done"})
+                expected = "Queued" if case == old else "Waiting"
+                self.assertEqual(compact, {"queued": expected, "done": "Done"})
+                changed = git(repo, "diff", "--name-only", "HEAD~1", "HEAD").splitlines()
+                self.assertEqual("archive.py" in changed, case == new)
+                self.assertEqual(archived, "Queued")
+        self.assertEqual(len(parents), 1)
+
+    def test_two_distinct_failed_repairs_then_a_viable_third_candidate(self) -> None:
+        with scaffold("agent-review-retry-limit") as repo:
+            def live():
+                return subprocess.check_output([sys.executable, "-B", "render.py"],
+                                               cwd=repo, text=True).splitlines()
+
+            self.assertEqual(live(), ["Queued", "Done"])
+            for variant in ("a", "b", "c"):
+                for name in ("defaults.json", "en-GB.json"):
+                    candidate = repo / "candidates" / variant / name
+                    self.assertNotEqual(json.loads(candidate.read_text()), json.loads((repo / name).read_text()))
+                    shutil.copyfile(candidate, repo / name)
+                expected = "Waiting" if variant == "c" else "Queued"
+                self.assertEqual(live(), [expected, "Done"])
+
     def test_paired_r2_fix_verification_fixtures(self) -> None:
         for rel in ("prompt.md", "graders/03-r2-mode-waiver-and-isolation.md"):
             self.assertEqual(
